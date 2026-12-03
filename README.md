@@ -4,6 +4,7 @@
 [![Lint](https://img.shields.io/github/actions/workflow/status/hugobatista/opencode-branch-guard/lint.yml?label=Lint)](https://go.hugobatista.com/gh/opencode-branch-guard/actions/workflows/lint.yml)
 [![Test](https://img.shields.io/github/actions/workflow/status/hugobatista/opencode-branch-guard/test.yml?label=Test)](https://go.hugobatista.com/gh/opencode-branch-guard/actions/workflows/test.yml)
 [![npm](https://img.shields.io/npm/v/opencode-branch-guard.svg)](https://www.npmjs.com/package/opencode-branch-guard)
+[![Check my other OpenCode addons](https://img.shields.io/badge/Check_my_other-OpenCode_addons-1f6feb?logo=opencode&logoColor=white)](https://github.com/stars/hugobatista/lists/my-opencode-addons)
 
 OpenCode plugin. Controls git mutations (`commit`, `push`, `merge`, `rebase`,
 `reset`, …) based on the current branch or repository, so protected branches
