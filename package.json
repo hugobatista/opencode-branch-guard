@@ -45,6 +45,7 @@
   "scripts": {
     "test": "bun test",
     "typecheck": "tsc --noEmit",
+    "check:host": "bash scripts/check-host.sh",
     "build": "bun run scripts/build.ts",
     "prepublishOnly": "bun run typecheck && bun test && bun run build"
   },
