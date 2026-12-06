@@ -44,7 +44,7 @@
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun node_modules/typescript/lib/tsc.js --noEmit",
     "check:host": "bash scripts/check-host.sh",
     "build": "bun run scripts/build.ts",
     "prepublishOnly": "bun run typecheck && bun test && bun run build"
