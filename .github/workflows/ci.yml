@@ -9,6 +9,7 @@ on:
       - 'test/**'
       - 'package.json'
       - 'bun.lock'
+      - '.github/workflows/**'
   pull_request:
     branches: [master, main]
   workflow_dispatch:
