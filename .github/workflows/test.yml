@@ -60,5 +60,11 @@ jobs:
       - name: Install host SDK
         run: bash scripts/host-sdk.sh "${{ steps.host.outputs.opencode }}"
 
+      - name: Build
+        run: bun run build
+
       - name: Run tests
         run: bun test
+
+      - name: Check the package tarball
+        run: bun run check:tarball
