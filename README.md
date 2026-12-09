@@ -531,18 +531,8 @@ bun run build       # dist/index.js + dist/index.d.ts (npm entrypoint)
 - `scripts/build.ts` — bundles `src/index.ts` to `dist/index.js` with
   `@opencode/plugin` external, then emits declarations with `tsc`.
 
-## Pre-release checklist
-
-```sh
-bun install
-bun run typecheck
-bun test
-bun run build
-npm pack --dry-run
-```
-
-Inspect the pack list (`dist/`, `README.md`, `LICENSE` only). Scan for secrets
-before `npm publish`.
+Run the [pre-release checklist](CONTRIBUTING.md#pre-release-checklist) before
+publishing.
 
 ## License
 
