@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { decide, gitOp, resolvePolicy, type Config } from "../src/core"
+import { decide, decideAll, gitOp, gitOps, resolvePolicy, type Config } from "../src/core"
 
 describe("gitOp", () => {
   test("returns the mutation for a plain command", () => {
@@ -31,6 +31,19 @@ describe("gitOp", () => {
     expect(gitOp("git")).toBeNull()
     expect(gitOp("git -C /tmp/repo")).toBeNull()
     expect(gitOp("git fetch")).toBeNull()
+  })
+})
+
+describe("gitOps", () => {
+  test("keeps mutations and drops read-only and non-git resources", () => {
+    expect(gitOps(["git add .", "git status", "ls", "git commit -m x"])).toEqual([
+      "add",
+      "commit",
+    ])
+  })
+
+  test("returns an empty list when nothing is a mutation", () => {
+    expect(gitOps(["git status", "git log", "echo git commit"])).toEqual([])
   })
 })
 
@@ -106,5 +119,36 @@ describe("decide", () => {
     const decision = decide("commit", { allow: [], ask: [], deny: [] })
     expect(decision.effect).toBe("deny")
     expect(decision.message).toContain("not allowed")
+  })
+})
+
+describe("decideAll", () => {
+  const allowAll = { allow: ["add", "commit", "push"], ask: [], deny: [] }
+
+  test("allows when every operation is allowed", () => {
+    const decision = decideAll(["add", "commit"], allowAll)
+    expect(decision.effect).toBe("allow")
+    expect(decision.decisions).toEqual(["add:allow", "commit:allow"])
+  })
+
+  test("an ask escalates a compound command", () => {
+    const decision = decideAll(["add", "commit"], { allow: ["add"], ask: ["commit"], deny: [] })
+    expect(decision.effect).toBe("ask")
+    expect(decision.message).toContain("commit")
+    expect(decision.decisions).toEqual(["add:allow", "commit:ask"])
+  })
+
+  test("a deny wins and stops the scan", () => {
+    const decision = decideAll(
+      ["add", "push", "commit"],
+      { allow: ["add"], ask: ["commit"], deny: ["push"] },
+    )
+    expect(decision.effect).toBe("deny")
+    expect(decision.message).toContain("push")
+    expect(decision.decisions).toEqual(["add:allow", "push:deny"])
+  })
+
+  test("an empty command allows and records nothing", () => {
+    expect(decideAll([], allowAll)).toEqual({ effect: "allow", message: undefined, decisions: [] })
   })
 })

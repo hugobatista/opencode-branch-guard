@@ -65,12 +65,23 @@ async function createHarness(
   const events: Array<{ name: string; data: unknown }> = []
   const registrations = new Map<string, unknown>()
   const settingsHandlers = (): RpcHandlers => registrations.get("branch-guard.settings") as RpcHandlers
+  let storageReads = 0
+  let sessionReads = 0
+  let storageFailures = 0
+  let sessionFailures = 0
 
   const ctx = {
     options,
     location: { directory },
     storage: {
-      get: async (key: string) => stored.get(key),
+      get: async (key: string) => {
+        storageReads += 1
+        if (storageFailures > 0) {
+          storageFailures -= 1
+          throw new Error("storage unavailable")
+        }
+        return stored.get(key)
+      },
       set: async (key: string, value: unknown) => {
         stored.set(key, value)
       },
@@ -79,7 +90,14 @@ async function createHarness(
       },
     },
     session: {
-      get: async () => fallback,
+      get: async () => {
+        sessionReads += 1
+        if (sessionFailures > 0) {
+          sessionFailures -= 1
+          throw new Error("session unavailable")
+        }
+        return fallback
+      },
     },
     permission: {
       hook: async (name: string, callback: (event: Evaluation) => Promise<void> | void) => {
@@ -102,6 +120,9 @@ async function createHarness(
   }
 
   await plugin.setup(ctx as never)
+  // Measure the permission path only: setup may migrate legacy options.
+  storageReads = 0
+  sessionReads = 0
 
   return {
     registered: evaluations.length,
@@ -120,6 +141,14 @@ async function createHarness(
     stored: () => stored.get(SETTINGS_KEY),
     storage: stored,
     events,
+    failStorageRead: (times = 1) => {
+      storageFailures = times
+    },
+    failSessionLookup: (times = 1) => {
+      sessionFailures = times
+    },
+    storageReads: () => storageReads,
+    sessionReads: () => sessionReads,
   }
 }
 
@@ -333,5 +362,73 @@ describe("branch-guard plugin", () => {
     const settings = settingsOf(base)
     const harness = await createHarness(settings, FEATURE_REPO)
     expect(await harness.get()).toEqual({ settings })
+  })
+
+  test("a settings change from another location applies to the next evaluation", async () => {
+    const storage = new Map<string, unknown>()
+    const before = settingsOf({
+      default: { allow: [] },
+      branches: { main: { allow: [], ask: ["add", "commit"] } },
+    })
+    const kleys = await createHarness(before, MAIN_REPO, undefined, storage)
+    const other = await createHarness(undefined, FEATURE_REPO, undefined, storage)
+
+    const asked = await kleys.evaluate("shell", ["git add .", "git commit -m x"])
+    expect(asked.effect).toBe("ask")
+
+    const after = settingsOf({
+      default: { allow: [] },
+      branches: { main: { allow: [], ask: ["add", "commit"] } },
+      repos: { [MAIN_REPO]: { allow: ["add", "commit"] } },
+    })
+    await other.set(after)
+
+    const allowed = await kleys.evaluate("shell", ["git add .", "git commit -m x"])
+    expect(allowed.effect).toBe("allow")
+  })
+
+  test("get reads the shared storage instead of an instance cache", async () => {
+    const storage = new Map<string, unknown>()
+    const first = await createHarness(settingsOf({ default: { allow: [] } }), MAIN_REPO, undefined, storage)
+    const second = await createHarness(undefined, FEATURE_REPO, undefined, storage)
+
+    const next = settingsOf({ default: { allow: ["commit"] } })
+    await first.set(next)
+    expect((await second.get()).settings).toEqual(next)
+  })
+
+  test("a failed session lookup is retried on the next evaluation", async () => {
+    const config: Config = {
+      default: { allow: [] },
+      branches: { main: { allow: [], ask: ["commit"] } },
+      repos: { [MAIN_REPO]: { allow: ["commit"] } },
+    }
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
+    harness.failSessionLookup(1)
+
+    const fallback = await harness.evaluate("shell", ["git commit -m x"])
+    expect(fallback.effect).toBe("ask")
+
+    const retried = await harness.evaluate("shell", ["git commit -m x"])
+    expect(retried.effect).toBe("allow")
+  })
+
+  test("a command without a git mutation skips the policy and session lookups", async () => {
+    const harness = await createHarness(settingsOf(base), MAIN_REPO)
+    const event = await harness.evaluate("shell", ["ls -la", "cat README.md"])
+    expect(event.effect).toBe("allow")
+    expect(harness.storageReads()).toBe(0)
+    expect(harness.sessionReads()).toBe(0)
+  })
+
+  test("uses the last known settings when a storage read fails", async () => {
+    const harness = await createHarness(settingsOf({ default: { allow: ["commit"] } }), FEATURE_REPO)
+
+    const allowed = await harness.evaluate("shell", ["git commit -m x"])
+    expect(allowed.effect).toBe("allow")
+
+    harness.failStorageRead(1)
+    const fallback = await harness.evaluate("shell", ["git commit -m x"])
+    expect(fallback.effect).toBe("allow")
   })
 })

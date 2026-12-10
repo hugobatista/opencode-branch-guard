@@ -4,7 +4,6 @@ import {
   MIGRATION_MARKER,
   formatOps,
   fromLegacyOptions,
-  hasRules,
   parseOps,
   sanitizeSettings,
   settingsFromEnvelope,
@@ -98,11 +97,6 @@ test("toConfig maps rules to the core shape", () => {
     branches: { main: { allow: [], ask: ["push"], deny: [] } },
     repos: { "/repo": { allow: [], ask: [], deny: ["reset"] } },
   })
-})
-
-test("hasRules detects exceptions", () => {
-  expect(hasRules(DEFAULT_SETTINGS)).toBe(false)
-  expect(hasRules(sanitizeSettings({ branches: [{ match: "main" }] }))).toBe(true)
 })
 
 describe("fromLegacyOptions", () => {

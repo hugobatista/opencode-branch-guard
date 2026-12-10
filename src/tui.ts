@@ -8,14 +8,18 @@ import { openBranchGuardSettings, type SettingsDialogState } from "./tui-setting
 export default Plugin.define({
   id: "branch-guard",
   setup(ctx: Context) {
-    // The TUI renders no reactive badge, so a plain variable is enough; the
-    // settings dialog reads it every time it opens.
+    // The TUI renders no reactive badge, so a plain variable is enough. The
+    // dialog refreshes it before opening; settings are global, so another
+    // window may have changed them since this TUI started.
     let settings: PluginSettings = sanitizeSettings(undefined)
 
     const sync = createSettingsSync({
       client: () => ctx.client,
       set: (next) => {
         settings = next
+      },
+      onLoadError: (message) => {
+        ctx.ui.toast.show({ variant: "error", message: `Branch Guard settings: ${message}` })
       },
       onSaveError: (message) => {
         ctx.ui.toast.show({ variant: "error", message: `Branch Guard settings: ${message}` })
@@ -53,7 +57,10 @@ export default Plugin.define({
           bind: false,
           palette: true,
           slash: { name: "branch-guard", aliases: ["branchguard"] },
-          run: () => openBranchGuardSettings(ctx, state),
+          run: async () => {
+            await sync.refresh()
+            openBranchGuardSettings(ctx, state)
+          },
         },
       ],
     }))

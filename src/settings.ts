@@ -195,8 +195,3 @@ export function toConfig(settings: PluginSettings): Config {
     repos: map(settings.repos),
   }
 }
-
-/** True when any branch or repository exception exists. */
-export function hasRules(settings: PluginSettings): boolean {
-  return settings.branches.length > 0 || settings.repos.length > 0
-}

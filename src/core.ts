@@ -88,6 +88,17 @@ export function gitOp(cmd: string): GitOp | null {
   return null
 }
 
+// Extract every known mutation from a compound command's resources. Resources
+// that are not git mutations are ignored.
+export function gitOps(resources: readonly string[]): GitOp[] {
+  const ops: GitOp[] = []
+  for (const resource of resources) {
+    const op = gitOp(resource)
+    if (op !== null) ops.push(op)
+  }
+  return ops
+}
+
 // Resolve the effective policy for a command. `repos[directory]` overrides
 // `branches[branch]`, which overrides `default`. A rule's `allow` and `ask`
 // replace the baseline; its `deny` unions with the baseline. No resolved
@@ -120,4 +131,33 @@ export function decide(op: string, policy: ResolvedPolicy): Decision {
     return { effect: "allow" }
   }
   return { effect: "deny", message: `Blocked: git ${op} is not allowed by config` }
+}
+
+export type AggregateDecision = {
+  effect: Effect
+  message?: string
+  decisions: string[]
+}
+
+// Apply `decide` to every operation of a compound command. Precedence is
+// `deny > ask > allow`: the first deny stops the loop, otherwise an ask
+// escalates the command. `decisions` records one detail per operation.
+export function decideAll(ops: readonly string[], policy: ResolvedPolicy): AggregateDecision {
+  let effect: Effect = "allow"
+  let message: string | undefined
+  const decisions: string[] = []
+  for (const op of ops) {
+    const decision = decide(op, policy)
+    decisions.push(`${op}:${decision.effect}`)
+    if (decision.effect === "deny") {
+      effect = "deny"
+      message = decision.message
+      break
+    }
+    if (decision.effect === "ask") {
+      effect = "ask"
+      message ??= decision.message
+    }
+  }
+  return { effect, message, decisions }
 }

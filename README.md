@@ -81,9 +81,14 @@ feature branch, ask for `commit` on `main`, and deny `push` on `main`.
 - Intercepts the `shell` permission via `ctx.permission.hook("evaluate")` and
   returns `effect: "allow" | "ask" | "deny"` when a git mutation matches the
   resolved policy.
+- Reads the shared policy from server storage on every git mutation. The plugin
+  runs once per location, so storage — not a per-location cache — is the source
+  of truth: a save from any TUI or Desktop window applies to every location on
+  the next command, without a restart.
 - Resolves the branch with `git -C <directory> branch --show-current`; the
   directory comes from the session (`ctx.session.get().location.directory`), not
-  the plugin instance.
+  the plugin instance. The branch is only resolved when no repository rule
+  matches.
 - Resolves the policy hierarchically: `repos[<directory>]` overrides
   `branches[<branch>]`, which overrides `default`.
 - Applies the same decision to every resource of a compound command, so
@@ -153,9 +158,12 @@ version imports its `options` once.
 ## Settings
 
 Settings live on the server in the plugin's storage and are shared by every TUI
-and Desktop window. Changes apply live. On the first start after upgrading, the
-old `options` from `opencode.json(c)` are imported once; after that they are
-ignored.
+and Desktop window. The policy is read from storage for every permission
+decision, so a change applies to all locations on the next git command; no
+restart or plugin reload is needed. The plugin keeps only the last successfully
+read policy as a fallback if a storage read fails. On the first start after
+upgrading, the old `options` from `opencode.json(c)` are imported once; after
+that they are ignored.
 
 - **Desktop:** Settings → Branch Guard.
 - **TUI:** command palette → **Branch Guard settings**, or `/branch-guard`
