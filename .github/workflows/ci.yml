@@ -6,9 +6,11 @@ on:
     paths:
       - '**.ts'
       - '**.tsx'
+      - 'tsconfig*.json'
       - 'test/**'
       - 'package.json'
       - 'bun.lock'
+      - 'vite.config.ts'
       - '.github/workflows/**'
   pull_request:
     branches: [master, main]
@@ -117,6 +119,9 @@ jobs:
 
       - name: Run tests
         run: bun test
+
+      - name: Check the package
+        run: bun run check:package
 
       - name: Check the package tarball
         run: bun run check:tarball

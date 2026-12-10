@@ -1,7 +1,7 @@
 {
   "name": "opencode-branch-guard",
-  "version": "0.2.0",
-  "description": "OpenCode plugin: allows, asks, or blocks git mutations (commit, push, merge, rebase, ...) based on the current branch or repository, so protected branches stay clean.",
+  "version": "0.3.0",
+  "description": "OpenCode plugin: allows, asks, or blocks git mutations (commit, push, merge, rebase, ...) based on the current branch or repository, with settings shared by the TUI and Desktop.",
   "type": "module",
   "license": "MIT",
   "author": {
@@ -22,7 +22,10 @@
     "git",
     "branch",
     "guard",
-    "permissions"
+    "permissions",
+    "tui",
+    "desktop",
+    "settings"
   ],
   "engines": {
     "opencode": ">=2.4.4"
@@ -40,23 +43,46 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
       "default": "./dist/index.js"
-    }
+    },
+    "./tui": {
+      "types": "./dist/tui.d.ts",
+      "import": "./dist/tui.js",
+      "default": "./dist/tui.js"
+    },
+    "./rpc": {
+      "types": "./dist/rpc.d.ts",
+      "import": "./dist/rpc.js",
+      "default": "./dist/rpc.js"
+    },
+    "./gui-experimental": "./dist/gui-experimental.cjs"
   },
   "scripts": {
     "test": "bun test",
-    "typecheck": "bun node_modules/typescript/lib/tsc.js --noEmit",
+    "typecheck": "bun node_modules/typescript/lib/tsc.js --noEmit && bun node_modules/typescript/lib/tsc.js -p tsconfig.gui.json --noEmit",
     "check:host": "bash scripts/check-host.sh",
+    "check:package": "bun run scripts/check-package.ts",
     "check:tarball": "bun run scripts/check-tarball.ts",
     "build": "bun run scripts/build.ts",
-    "prepublishOnly": "bun run typecheck && bun test && bun run build && bun run check:tarball"
+    "prepublishOnly": "bun run typecheck && bun run build && bun test && bun run check:package && bun run check:tarball"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2.0.10"
+    "@opencode/plugin": ">=2.4.4",
+    "@opencode/theme": ">=2.4.4",
+    "@opentui/core": ">=0.9.0",
+    "@opentui/solid": ">=0.9.0",
+    "solid-js": ">=1.9.12"
   },
   "devDependencies": {
+    "@opencode/client": "2.4.4",
     "@opencode/plugin": "2.4.4",
+    "@opencode/theme": "2.4.4",
+    "@opentui/core": "0.9.9",
+    "@opentui/solid": "0.9.10",
     "@types/bun": "^1.4.1",
     "@types/node": "^26.0.0",
-    "typescript": "^7.0.0"
+    "solid-js": "1.9.20",
+    "typescript": "^7.0.0",
+    "vite": "^8.4.0",
+    "vite-plugin-solid": "^2.11.17"
   }
 }

@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../src/index"
-import type { Config } from "../src/core"
+import type { BranchPolicy, Config } from "../src/core"
+import { MIGRATION_KEY, MIGRATION_MARKER, SETTINGS_KEY, sanitizeSettings, type PluginSettings } from "../src/settings"
 
 type Evaluation = {
   action: string
@@ -12,6 +13,12 @@ type Evaluation = {
   resources: string[]
   effect: "allow" | "ask" | "deny"
   message?: string
+}
+
+type RpcHandlers = {
+  get: () => Promise<{ settings: PluginSettings }>
+  set: (input: { settings: PluginSettings }) => Promise<{ settings: PluginSettings }>
+  reset: () => Promise<{ settings: PluginSettings }>
 }
 
 const SESSION = "ses_test"
@@ -30,13 +37,47 @@ afterAll(() => {
   rmSync(FEATURE_REPO, { recursive: true, force: true })
 })
 
-async function createHarness(config: Config, directory: string) {
+const policyOf = (value: BranchPolicy | undefined) => ({
+  allow: value?.allow ?? [],
+  ask: value?.ask ?? [],
+  deny: value?.deny ?? [],
+})
+
+/** Convert the old options shape to the settings shape the tests express. */
+function settingsOf(config: Config): PluginSettings {
+  return sanitizeSettings({
+    default: policyOf(config.default),
+    branches: Object.entries(config.branches ?? {}).map(([match, value]) => ({ match, ...policyOf(value) })),
+    repos: Object.entries(config.repos ?? {}).map(([match, value]) => ({ match, ...policyOf(value) })),
+  })
+}
+
+async function createHarness(
+  settings: PluginSettings | undefined,
+  directory: string,
+  options?: Config,
+  storage?: Map<string, unknown>,
+) {
   const evaluations: Array<(event: Evaluation) => Promise<void> | void> = []
   const fallback = { location: { directory } }
+  const stored = storage ?? new Map<string, unknown>()
+  if (settings !== undefined) stored.set(SETTINGS_KEY, settings)
+  const events: Array<{ name: string; data: unknown }> = []
+  const registrations = new Map<string, unknown>()
+  const settingsHandlers = (): RpcHandlers => registrations.get("branch-guard.settings") as RpcHandlers
 
   const ctx = {
-    options: config,
+    options,
     location: { directory },
+    storage: {
+      get: async (key: string) => stored.get(key),
+      set: async (key: string, value: unknown) => {
+        stored.set(key, value)
+      },
+      remove: async (key: string) => {
+        stored.delete(key)
+      },
+    },
     session: {
       get: async () => fallback,
     },
@@ -44,6 +85,18 @@ async function createHarness(config: Config, directory: string) {
       hook: async (name: string, callback: (event: Evaluation) => Promise<void> | void) => {
         if (name === "evaluate") evaluations.push(callback)
         return { dispose: async () => {} }
+      },
+    },
+    rpc: {
+      register: async (definition: { id: string }, value: RpcHandlers) => {
+        registrations.set(definition.id, value)
+        return {
+          events: {
+            emit: async (name: string, data: unknown) => {
+              events.push({ name, data })
+            },
+          },
+        }
       },
     },
   }
@@ -61,6 +114,12 @@ async function createHarness(config: Config, directory: string) {
       for (const callback of evaluations) await callback(event)
       return event
     },
+    get: () => settingsHandlers().get(),
+    set: (settings: PluginSettings) => settingsHandlers().set({ settings }),
+    reset: () => settingsHandlers().reset(),
+    stored: () => stored.get(SETTINGS_KEY),
+    storage: stored,
+    events,
   }
 }
 
@@ -71,31 +130,37 @@ describe("branch-guard plugin", () => {
   }
 
   test("registers one evaluate hook", async () => {
-    const harness = await createHarness(base, FEATURE_REPO)
+    const harness = await createHarness(settingsOf(base), FEATURE_REPO)
     expect(harness.registered).toBe(1)
   })
 
+  test("does nothing when disabled", async () => {
+    const harness = await createHarness({ ...settingsOf(base), enabled: false }, MAIN_REPO)
+    const event = await harness.evaluate("shell", ["git commit -m x"])
+    expect(event.effect).toBe("allow")
+  })
+
   test("ignores non-shell actions", async () => {
-    const harness = await createHarness(base, MAIN_REPO)
+    const harness = await createHarness(settingsOf(base), MAIN_REPO)
     const event = await harness.evaluate("read", ["git commit"])
     expect(event.effect).toBe("allow")
   })
 
   test("blocks a denied mutation on a protected branch", async () => {
-    const harness = await createHarness(base, MAIN_REPO)
+    const harness = await createHarness(settingsOf(base), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
     expect(event.effect).toBe("deny")
     expect(event.message).toContain("commit")
   })
 
   test("allows a permitted mutation on a feature branch", async () => {
-    const harness = await createHarness(base, FEATURE_REPO)
+    const harness = await createHarness(settingsOf(base), FEATURE_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
     expect(event.effect).toBe("allow")
   })
 
   test("passes read-only commands", async () => {
-    const harness = await createHarness(base, MAIN_REPO)
+    const harness = await createHarness(settingsOf(base), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git status", "git log"])
     expect(event.effect).toBe("allow")
   })
@@ -106,19 +171,65 @@ describe("branch-guard plugin", () => {
       branches: { main: { allow: [] } },
       repos: { [MAIN_REPO]: { allow: ["commit"] } },
     }
-    const harness = await createHarness(config, MAIN_REPO)
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
     expect(event.effect).toBe("allow")
   })
 
-  test("denies every mutation when fail-closed with no options", async () => {
-    const harness = await createHarness({}, FEATURE_REPO)
+  test("denies every mutation when fail-closed with no settings", async () => {
+    const harness = await createHarness(sanitizeSettings(undefined), FEATURE_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
     expect(event.effect).toBe("deny")
   })
 
+  test("stored settings win over legacy options", async () => {
+    const stored = settingsOf({ default: { allow: ["push"] } })
+    const harness = await createHarness(stored, FEATURE_REPO, { default: { allow: ["commit"] } })
+    const commit = await harness.evaluate("shell", ["git commit -m x"])
+    expect(commit.effect).toBe("deny")
+    const push = await harness.evaluate("shell", ["git push"])
+    expect(push.effect).toBe("allow")
+    expect(harness.stored()).toEqual(stored)
+  })
+
+  test("migrates legacy options once when no settings exist", async () => {
+    const harness = await createHarness(undefined, FEATURE_REPO, base)
+    expect(await harness.get()).toEqual({ settings: settingsOf(base) })
+    expect(harness.stored()).toEqual(settingsOf(base))
+    expect(harness.storage.get(MIGRATION_KEY)).toEqual(MIGRATION_MARKER)
+
+    const commit = await harness.evaluate("shell", ["git commit -m x"])
+    expect(commit.effect).toBe("allow")
+
+    const onMain = await createHarness(undefined, MAIN_REPO, base)
+    const denied = await onMain.evaluate("shell", ["git commit -m x"])
+    expect(denied.effect).toBe("deny")
+  })
+
+  test("does not import legacy options after a reset", async () => {
+    const storage = new Map<string, unknown>()
+    const first = await createHarness(undefined, FEATURE_REPO, base, storage)
+    expect(first.stored()).toEqual(settingsOf(base))
+
+    await first.reset()
+    expect(first.stored()).toBeUndefined()
+    expect(storage.get(MIGRATION_KEY)).toEqual(MIGRATION_MARKER)
+
+    const second = await createHarness(undefined, FEATURE_REPO, base, storage)
+    expect(await second.get()).toEqual({ settings: sanitizeSettings(undefined) })
+    const event = await second.evaluate("shell", ["git commit -m x"])
+    expect(event.effect).toBe("deny")
+  })
+
+  test("no options and no settings stays fail-closed without a migration marker", async () => {
+    const harness = await createHarness(undefined, FEATURE_REPO)
+    expect(await harness.get()).toEqual({ settings: sanitizeSettings(undefined) })
+    expect(harness.stored()).toBeUndefined()
+    expect(harness.storage.get(MIGRATION_KEY)).toBeUndefined()
+  })
+
   test("checks every resource of a compound command", async () => {
-    const harness = await createHarness(base, MAIN_REPO)
+    const harness = await createHarness(settingsOf(base), MAIN_REPO)
     const event = await harness.evaluate("shell", ["cd /tmp", "git commit -m x"])
     expect(event.effect).toBe("deny")
   })
@@ -128,7 +239,7 @@ describe("branch-guard plugin", () => {
       default: { allow: ["commit", "push"] },
       branches: { main: { allow: [], ask: ["commit"] } },
     }
-    const harness = await createHarness(config, MAIN_REPO)
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
     expect(event.effect).toBe("ask")
     expect(event.message).toContain("commit")
@@ -139,7 +250,7 @@ describe("branch-guard plugin", () => {
       default: { allow: ["commit", "push"] },
       branches: { main: { allow: [], ask: ["commit"] } },
     }
-    const harness = await createHarness(config, MAIN_REPO)
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git push"])
     expect(event.effect).toBe("deny")
   })
@@ -149,7 +260,7 @@ describe("branch-guard plugin", () => {
       default: { allow: [] },
       branches: { main: { allow: [], ask: ["commit"] } },
     }
-    const harness = await createHarness(config, MAIN_REPO)
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x", "git push"])
     expect(event.effect).toBe("deny")
   })
@@ -159,7 +270,7 @@ describe("branch-guard plugin", () => {
       default: { allow: ["add"] },
       branches: { main: { allow: ["add"], ask: ["commit"] } },
     }
-    const harness = await createHarness(config, MAIN_REPO)
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git add .", "git commit -m x"])
     expect(event.effect).toBe("ask")
   })
@@ -170,14 +281,57 @@ describe("branch-guard plugin", () => {
       branches: { main: { allow: [], ask: ["commit"] } },
       repos: { [MAIN_REPO]: { allow: ["commit"] } },
     }
-    const harness = await createHarness(config, MAIN_REPO)
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
     expect(event.effect).toBe("allow")
   })
 
   test("does not downgrade an ask already resolved by the core", async () => {
-    const harness = await createHarness(base, FEATURE_REPO)
+    const harness = await createHarness(settingsOf(base), FEATURE_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"], "ask")
     expect(event.effect).toBe("ask")
+  })
+
+  test("stores the policy under the settings key", async () => {
+    const settings = settingsOf(base)
+    const harness = await createHarness(settings, FEATURE_REPO)
+    expect(harness.stored()).toEqual(settings)
+  })
+
+  test("a set applies to the next evaluation and persists", async () => {
+    const harness = await createHarness(sanitizeSettings(undefined), FEATURE_REPO)
+    const denied = await harness.evaluate("shell", ["git commit -m x"])
+    expect(denied.effect).toBe("deny")
+
+    const next = settingsOf({ default: { allow: ["commit"] } })
+    const saved = await harness.set(next)
+    expect(saved.settings).toEqual(next)
+    expect(harness.stored()).toEqual(next)
+
+    const allowed = await harness.evaluate("shell", ["git commit -m x"])
+    expect(allowed.effect).toBe("allow")
+  })
+
+  test("set notifies the shared updated event", async () => {
+    const harness = await createHarness(sanitizeSettings(undefined), FEATURE_REPO)
+    const next = settingsOf({ default: { allow: ["commit"] } })
+    await harness.set(next)
+    expect(harness.events).toContainEqual({ name: "updated", data: { settings: next } })
+  })
+
+  test("reset removes the stored key and restores fail-closed", async () => {
+    const harness = await createHarness(settingsOf(base), FEATURE_REPO)
+    const reset = await harness.reset()
+    expect(reset.settings).toEqual(sanitizeSettings(undefined))
+    expect(harness.stored()).toBeUndefined()
+
+    const event = await harness.evaluate("shell", ["git commit -m x"])
+    expect(event.effect).toBe("deny")
+  })
+
+  test("get returns the shared settings", async () => {
+    const settings = settingsOf(base)
+    const harness = await createHarness(settings, FEATURE_REPO)
+    expect(await harness.get()).toEqual({ settings })
   })
 })

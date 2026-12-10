@@ -9,7 +9,8 @@ OpenCode plugin. Controls git mutations (`commit`, `push`, `merge`, `rebase`,
 `reset`, …) based on the current branch or repository, so protected branches
 stay clean. Allow an operation, ask the user for approval, or deny it. Deny a
 whole branch, allow a different policy per repository, and keep read-only
-commands untouched.
+commands untouched. Settings are stored by the plugin's server and shared by the
+TUI and OpenCode Desktop.
 
 > **Requires OpenCode V2.** OpenCode V2 changed the plugin API; V1 plugin
 > implementations do not run in V2. This plugin is built against
@@ -41,7 +42,7 @@ the branch and the checkout directory, then decides per git operation.
 | Default | Permissive (`allow`); `ask` only where configured | Deny (fail-closed); unlisted mutation is blocked |
 | Read-only commands | Need an explicit `allow` pattern | Pass automatically |
 | Compound commands | Scanner splits into command resources | Parses the git op; aggregates `deny > ask > allow` |
-| Persistence | "Allow always" saves project `allow` rules | Config only |
+| Persistence | "Allow always" saves project `allow` rules | Shared settings, edited in the TUI or Desktop |
 
 ### When to use which
 
@@ -60,8 +61,8 @@ plugin keeps `ask`. See [About `ask`](#about-ask) for the interaction details.
 
 ## Demo
 
-The screenshots come from a demo repository. The config allows `commit` on a
-feature branch, asks for `commit` on `main`, and denies `push` on `main`.
+The screenshots come from a demo repository. The settings allow `commit` on a
+feature branch, ask for `commit` on `main`, and deny `push` on `main`.
 
 **Allowed on a feature branch.** The agent runs `git commit` with no prompt.
 
@@ -90,12 +91,14 @@ feature branch, asks for `commit` on `main`, and denies `push` on `main`.
   `deny > ask > allow`.
 - Passes read-only commands (`status`, `log`, `diff`, `fetch`, …) and anything
   that is not a known git mutation.
-- Fails closed: with no options, every git mutation is denied.
+- Fails closed: with no settings, every git mutation is denied.
 
 ## Requirements
 
 - **OpenCode V2.** The V2 release changed the plugin API; V1 plugin
   implementations do not run in V2.
+- **OpenCode Desktop 2.4+** for the Desktop settings page. The TUI works in any
+  OpenCode V2 client.
 - [Bun](https://bun.sh) to install dependencies (dev only).
 
 ## Install
@@ -114,85 +117,57 @@ Or add the package to `opencode.jsonc` (project or
 }
 ```
 
-With no options the plugin is **fail-closed**: it denies every git mutation.
-Pass [options](#configuration) to allow or ask for the operations you want.
+With no settings the plugin is **fail-closed**: it denies every git mutation.
+Open **Settings → Branch Guard** in OpenCode Desktop, or run
+`/branch-guard` in the TUI, to configure the policy. An upgrade from an older
+version imports its `options` once.
 
-> This is a **server** plugin. Configure it in `opencode.json(c)`. The
-> `cli.json` file is for terminal (TUI) plugins only.
+> Settings are stored on the server and shared by every TUI and Desktop window.
+> The `opencode.json(c)` file only registers the package; it does not carry the
+> policy.
 
 ### Install from source (local dev)
 
-1. Clone the repository and install dependencies:
+1. Clone the repository, install dependencies and build the package:
 
    ```sh
    git clone https://github.com/hugobatista/opencode-branch-guard.git ~/code/projects/opencode-branch-guard
    cd ~/code/projects/opencode-branch-guard
    bun install
+   bun run build
    ```
 
-2. Register the plugin in your `opencode.jsonc` with an absolute path to the
-   `src` directory (a local plugin directory must contain `index.ts` at its
-   root):
+2. Register the package root in your `opencode.jsonc`. The root is required
+   because the host resolves `./tui` and `./gui-experimental` from the package
+   exports:
 
    ```jsonc
    {
      "$schema": "https://opencode.ai/config.json",
-     "plugins": ["/home/your-user/code/projects/opencode-branch-guard/src"]
+     "plugins": ["/home/your-user/code/projects/opencode-branch-guard"]
    }
    ```
 
-   To pass [options](#configuration) with a local path, use the object form and
-   set `package` to the path:
+3. Restart OpenCode and open **Settings → Branch Guard** or `/branch-guard`.
 
-   ```jsonc
-   {
-     "$schema": "https://opencode.ai/config.json",
-     "plugins": [
-       {
-         "package": "/home/your-user/code/projects/opencode-branch-guard/src",
-         "options": {
-           "default": { "allow": ["commit", "push"] },
-           "branches": {
-             "main": { "allow": [], "ask": ["commit"] }
-           }
-         }
-       }
-     ]
-   }
-   ```
+## Settings
 
-3. Restart OpenCode.
+Settings live on the server in the plugin's storage and are shared by every TUI
+and Desktop window. Changes apply live. On the first start after upgrading, the
+old `options` from `opencode.json(c)` are imported once; after that they are
+ignored.
 
-## Configuration
+- **Desktop:** Settings → Branch Guard.
+- **TUI:** command palette → **Branch Guard settings**, or `/branch-guard`
+  (`/branchguard` also works).
 
-Pass options with the object form. The plugin is configured under `options`:
-
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": [
-    {
-      "package": "opencode-branch-guard",
-      "options": {
-        "default": {
-          "allow": ["add", "branch", "checkout", "commit", "push", "fetch", "merge", "pull", "rebase", "reset", "restore", "stash", "switch", "tag"],
-          "ask": [],
-          "deny": []
-        },
-        "branches": {
-          "main": { "allow": [] },
-          "master": { "allow": [] }
-        }
-      }
-    }
-  ]
-}
-```
+The page shows the installed plugin version in its **About** section. Both
+editors change the same object; the Desktop page keeps unsaved edits local until
+you press **Save changes**. When the plugin is disabled, only **General → Enabled** and **About** remain; enable it to edit the other settings.
 
 ### Policy shape
 
-A policy is `{ "allow": string[], "ask": string[], "deny": string[] }`. Every
-field is optional and holds a list of git operations.
+A policy is three comma-separated operation lists: `allow`, `ask` and `deny`.
 
 | Effect | Result |
 |---|---|
@@ -201,15 +176,45 @@ field is optional and holds a list of git operations.
 | `deny` | The operation is blocked. The message explains why. |
 
 An operation missing from every list is denied. This keeps the plugin
-fail-closed.
+fail-closed. An empty list is the same as no operations in that list.
 
-### Options
+### Settings fields
 
-| Option | Default | Description |
+| Field | Default | Description |
 |---|---|---|
-| `default` | none (fail-closed) | Baseline policy applied when no more specific rule matches. Any mutation missing from the resolved `allow` and `ask` is denied. |
-| `branches` | none | Policy keyed by exact branch name, resolved at command time from the VCS. |
-| `repos` | none | Policy keyed by absolute location directory. Takes precedence over `branches` and `default`. |
+| Enabled | `true` | Enforce the policy. Off lets the host's own permissions decide. |
+| Default policy | all empty (fail-closed) | Baseline policy applied when no more specific rule matches. Any mutation missing from the resolved `allow` and `ask` is denied. |
+| Branch rules | none | One rule per exact branch name, resolved at command time from the VCS. |
+| Repository rules | none | One rule per absolute location directory. Takes precedence over branch rules and the default policy. |
+| Debug logging | `false` | Write `[branch-guard]` diagnostic lines to the plugin log file on the server. |
+
+Rules are edited as rows in the Desktop page and as list entries in the TUI.
+Each rule has a name (branch name or directory) and its own `allow`, `ask` and
+`deny` fields.
+
+### Debug log
+
+**Debug logging** writes permission decisions, settings changes and errors to a
+per-user file. It never includes command output, prompts, tokens or credentials.
+
+- Linux: `$XDG_STATE_HOME/opencode/branch-guard/debug.log`, falling back to
+  `~/.local/state/opencode/branch-guard/debug.log`.
+- macOS: `~/Library/Application Support/opencode/branch-guard/debug.log`.
+- Windows: `%LOCALAPPDATA%\opencode\branch-guard\debug.log`.
+
+The file is capped at 1 MiB and rotated to `debug.log.1`. The Desktop **Debug**
+section shows its server-side path and can copy, reveal or clear it; the TUI
+dialog shows the same path and can clear it. Errors are written even when debug
+logging is off.
+
+### Breaking change in 0.3.0
+
+Plugin `options` in `opencode.json(c)` are imported **once** at startup when no
+shared settings exist yet. After that the shared settings are canonical and the
+options are ignored. **Reset** removes the shared settings but does not import
+the options again; re-enter the policy in **Settings → Branch Guard** (Desktop)
+or `/branch-guard` (TUI). Until settings exist, the plugin is fail-closed and
+denies every git mutation.
 
 ### Effects and precedence
 
@@ -237,8 +242,9 @@ For a command on branch `B` in directory `D`:
 5. `deny` is `base.deny` followed by `rule.deny`.
 
 `allow` and `ask` **replace** the baseline. `deny` **unions** with the baseline.
-This means a specific rule that omits `ask` inherits the baseline `ask`, and a
-rule that sets `ask` replaces it.
+Every rule stores all three lists, so an empty list in a rule replaces the
+baseline list with an empty one; it does not inherit. Repeat the operations in
+the rule when you want them there.
 
 Because `deny` only unions with the baseline, a `repos` rule does not inherit
 the `deny` of the matching `branches` rule. Repeat the operation in the `repos`
@@ -254,8 +260,9 @@ matched exactly with `git branch --show-current`. There are no globs.
 
 ### Examples
 
-Each example shows the `options` object. Wrap it in the `plugins` object form
-shown in [Configuration](#configuration).
+Each example shows the equivalent policy shape. Enter the same operations in the
+Desktop page or the TUI prompts; the JSON blocks are reference shapes, not
+`opencode.json(c)` content.
 
 #### Common recipes
 
@@ -484,7 +491,7 @@ these limits:
   (for example CI) may reject or stall. Keep `deny` for those environments.
 - **"Allow always" may not stick.** Approving always saves a durable `allow`
   rule, but the plugin hook still runs and can escalate the command to `ask`
-  again. Use `allow` in the plugin options for a permanent decision.
+  again. Use `allow` in the Branch Guard settings for a permanent decision.
 - **The plugin never downgrades.** If the core resolved an `ask` from your
   config, the plugin does not turn it into `allow`.
 
@@ -494,14 +501,13 @@ It is a guardrail against accidental mutations, not a security boundary.
 
 After configuring, restart OpenCode and try:
 
-1. On `main` with `{ "allow": [] }`: ask the agent to run `git commit` — the
-   command is denied with `Blocked: git commit is not allowed by config`.
-2. On `main` with `{ "allow": [], "ask": ["commit"] }`: the same command opens a
-   permission prompt.
-3. On a feature branch: the same command is allowed.
+1. On `main` with an empty default policy: ask the agent to run `git commit` —
+   the command is denied with `Blocked: git commit is not allowed by config`.
+2. On `main` with `ask` = `commit`: the same command opens a permission prompt.
+3. On a feature branch: the same command is allowed by the default policy.
 4. `git status` and `git log` are always allowed.
-5. On a directory listed in `repos`, the repository policy applies.
-6. With `{ "allow": [], "ask": ["commit"], "deny": ["push"] }` on `main`:
+5. In a directory with a repository rule, the repository policy applies.
+6. On `main` with `allow` empty, `ask` = `commit`, `deny` = `push`:
    `git push` is denied, and `git commit` asks.
 
 ## Uninstall
@@ -517,19 +523,24 @@ OpenCode.
 
 ```sh
 bun install
-bun run typecheck   # tsc --noEmit, strict
-bun test            # unit (core logic) + functional (mocked plugin context)
-bun run build       # dist/index.js + dist/index.d.ts (npm entrypoint)
+bun run typecheck   # tsc --noEmit for the server/TUI and the Desktop page
+bun test            # unit (core/settings) + functional (mocked plugin context)
+bun run build       # server, RPC, TUI and Desktop bundles in dist/
+bun run check:package
 ```
 
 - `src/core.ts` — pure logic: git operation parsing, policy resolution, and the
   `allow`/`ask`/`deny` decision. No OpenCode imports. Fully unit-tested.
-- `src/index.ts` — the plugin (`id: "branch-guard"`), a
-  `Plugin.define({ id, setup })` from `@opencode/plugin`. It registers a
-  `ctx.permission.hook("evaluate")`, resolves the session directory, and reads
-  the branch with `git branch --show-current`.
-- `scripts/build.ts` — bundles `src/index.ts` to `dist/index.js` with
-  `@opencode/plugin` external, then emits declarations with `tsc`.
+- `src/settings.ts` — the shared policy shape, sanitisation and the conversion
+  to the core `Config`.
+- `src/index.ts` — the server plugin (`id: "branch-guard"`), a
+  `Plugin.define({ id, setup })` from `@opencode/plugin`. It owns the settings
+  storage, registers the settings RPC, and hooks `ctx.permission.hook("evaluate")`.
+- `src/tui.ts` + `src/tui-settings.ts` — TUI command and native settings dialogs.
+- `src/gui.tsx` + `src/settings-page.tsx` — Desktop settings page.
+- `src/rpc.ts` — the shared `get`/`set`/`reset` contract and `updated` event.
+- `scripts/build.ts` — bundles `src/index.ts`, `src/rpc.ts` and `src/tui.ts`,
+  emits declarations, then builds the Desktop bundle with Vite.
 
 Run the [pre-release checklist](CONTRIBUTING.md#pre-release-checklist) before
 publishing.

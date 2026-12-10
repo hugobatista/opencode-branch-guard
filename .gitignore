@@ -1,4 +1,6 @@
 node_modules/
 dist/
+.dist-build/
+.dist-old/
 *.bck
 *.tgz

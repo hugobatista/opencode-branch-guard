@@ -47,7 +47,10 @@ with the host.
    ```
 5. **Make your changes** and validate before pushing:
    ```bash
-   bun run typecheck && bun test
+   bun run typecheck
+   bun run build       # the desktop bundle and package checks need dist/
+   bun test
+   bun run check:package
    ```
 6. **Push and open a PR** against the `main` branch, filling in the PR template completely.
 
@@ -58,6 +61,7 @@ bun install
 bun run typecheck
 bun run build
 bun test
+bun run check:package
 bun run check:tarball
 npm pack --dry-run
 ```
