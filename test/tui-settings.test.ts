@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/tui/context"
-import { sanitizeSettings, type PluginSettings } from "../src/settings"
+import { allOverrides, sanitizeSettings, type PluginSettings } from "../src/settings"
 import { openBranchGuardSettings, type SettingsDialogState } from "../src/tui-settings"
 import { PLUGIN_VERSION } from "../src/version"
 import type { DebugInfo } from "../src/debug-client"
@@ -60,46 +60,101 @@ function harness(settings?: unknown) {
 }
 
 describe("branch-guard TUI settings", () => {
-  test("edits the default allow list", async () => {
+  test("sets an operation in the default policy", async () => {
     const h = harness()
-    h.responses.selects.push("default", "allow", "done", "done")
-    h.responses.prompts.push("commit, push")
+    h.responses.selects.push("default", "commit", "allow", "done", "done")
     await openBranchGuardSettings(h.ctx, h.state)
-    expect(h.current().default.allow).toEqual(["commit", "push"])
+    expect(h.current().default.allow).toEqual(["commit"])
     expect(h.saves).toHaveLength(1)
   })
 
-  test("rejects an unknown operation", async () => {
-    const h = harness()
-    h.responses.selects.push("default", "allow", "done", "done")
-    h.responses.prompts.push("commit, nope")
+  test("moves a default operation to a hard deny", async () => {
+    const h = harness({ default: { allow: ["commit"] } })
+    h.responses.selects.push("default", "commit", "never", "done", "done")
     await openBranchGuardSettings(h.ctx, h.state)
-    expect(h.alerts).toHaveLength(1)
-    expect(h.saves).toHaveLength(0)
     expect(h.current().default.allow).toEqual([])
+    expect(h.current().default.deny).toEqual(["commit"])
   })
 
-  test("adds a branch rule", async () => {
+  test("adds a branch rule with several branches and one override", async () => {
     const h = harness()
-    h.responses.selects.push("branches", "add", "done", "done")
-    h.responses.prompts.push("main", "", "", "push")
+    h.responses.selects.push(
+      "branches",
+      "add",
+      "operations",
+      "push",
+      "deny",
+      "done",
+      "done",
+      "done",
+      "done",
+    )
+    h.responses.prompts.push("main", "master", "")
     await openBranchGuardSettings(h.ctx, h.state)
-    expect(h.current().branches).toEqual([{ match: "main", allow: [], ask: [], deny: ["push"] }])
-    expect(h.saves).toHaveLength(1)
+    expect(h.current().branches).toEqual([
+      { matches: ["main", "master"], overrides: { push: "deny" } },
+    ])
+    expect(h.saves).toHaveLength(2)
   })
 
-  test("rejects a duplicate branch rule", async () => {
-    const h = harness({ branches: [{ match: "main", allow: [] }] })
-    h.responses.selects.push("branches", "add", "done", "done")
-    h.responses.prompts.push("main")
+  test("adds a repository rule with one path", async () => {
+    const h = harness()
+    h.responses.selects.push(
+      "repos",
+      "add",
+      "operations",
+      "push",
+      "deny",
+      "done",
+      "done",
+      "done",
+      "done",
+    )
+    h.responses.prompts.push("/repo")
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.current().repos).toEqual([{ matches: ["/repo"], overrides: { push: "deny" } }])
+    expect(h.saves).toHaveLength(2)
+  })
+
+  test("rejects a relative repository path", async () => {
+    const h = harness()
+    h.responses.selects.push("repos", "add", "done", "done")
+    h.responses.prompts.push("relative/path")
     await openBranchGuardSettings(h.ctx, h.state)
     expect(h.alerts).toHaveLength(1)
     expect(h.saves).toHaveLength(0)
-    expect(h.current().branches).toHaveLength(1)
+    expect(h.current().repos).toHaveLength(0)
+  })
+
+  test("allows overlapping branch names across rules", async () => {
+    const h = harness({ branches: [{ matches: ["main"], overrides: {} }] })
+    h.responses.selects.push("branches", "add", "done", "done", "done")
+    h.responses.prompts.push("main", "")
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.alerts).toHaveLength(0)
+    expect(h.current().branches).toHaveLength(2)
+    expect(h.saves).toHaveLength(1)
+  })
+
+  test("denies every operation in a rule after confirmation", async () => {
+    const h = harness({ branches: [{ matches: ["main"], overrides: { commit: "ask" } }] })
+    h.responses.selects.push("branches", 0, "denyAll", "done", "done", "done")
+    h.responses.confirms.push(true)
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.current().branches[0]?.overrides).toEqual(allOverrides("deny"))
+    expect(h.saves).toHaveLength(1)
+  })
+
+  test("clears every override in a rule", async () => {
+    const h = harness({ branches: [{ matches: ["main"], overrides: { commit: "ask" } }] })
+    h.responses.selects.push("branches", 0, "inheritAll", "done", "done", "done")
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.current().branches[0]?.overrides).toEqual({})
+    expect(h.saves).toHaveLength(1)
   })
 
   test("removes a branch rule after confirmation", async () => {
-    const h = harness({ branches: [{ match: "main", allow: ["commit"] }] })
+    const h = harness({ branches: [{ matches: ["main"], overrides: { commit: "allow" } }] })
     h.responses.selects.push("branches", 0, "remove", "done", "done")
     h.responses.confirms.push(true)
     await openBranchGuardSettings(h.ctx, h.state)
@@ -108,25 +163,63 @@ describe("branch-guard TUI settings", () => {
   })
 
   test("cancelling the removal keeps the rule", async () => {
-    const h = harness({ branches: [{ match: "main", allow: ["commit"] }] })
+    const h = harness({ branches: [{ matches: ["main"], overrides: { commit: "allow" } }] })
     h.responses.selects.push("branches", 0, "remove", "done", "done")
     h.responses.confirms.push(false)
     await openBranchGuardSettings(h.ctx, h.state)
     expect(h.current().branches).toHaveLength(1)
   })
 
-  test("edits a rule name and rejects a duplicate", async () => {
-    const h = harness({
-      branches: [
-        { match: "main", allow: ["commit"] },
-        { match: "release", allow: ["push"] },
-      ],
-    })
-    h.responses.selects.push("branches", 1, "name", "done", "done")
+  test("adds and removes branch names", async () => {
+    const h = harness({ branches: [{ matches: ["main"], overrides: {} }] })
+    h.responses.selects.push("branches", 0, "names", "add", 1, "done", "done", "done", "done")
+    h.responses.prompts.push("master")
+    h.responses.confirms.push(true)
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.current().branches[0]?.matches).toEqual(["main"])
+    expect(h.saves).toHaveLength(2)
+  })
+
+  test("rejects a duplicate branch inside one rule", async () => {
+    const h = harness({ branches: [{ matches: ["main"], overrides: {} }] })
+    h.responses.selects.push("branches", 0, "names", "add", "done", "done", "done", "done")
     h.responses.prompts.push("main")
     await openBranchGuardSettings(h.ctx, h.state)
     expect(h.alerts).toHaveLength(1)
-    expect(h.current().branches[1]?.match).toBe("release")
+    expect(h.saves).toHaveLength(0)
+  })
+
+  test("moves a branch rule down", async () => {
+    const h = harness({
+      branches: [
+        { matches: ["main"], overrides: {} },
+        { matches: ["release"], overrides: { push: "ask" } },
+      ],
+    })
+    h.responses.selects.push("branches", 0, "moveDown", "done", "done", "done")
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.current().branches.map((rule) => rule.matches[0])).toEqual(["release", "main"])
+    expect(h.saves).toHaveLength(1)
+  })
+
+  test("edits a branch operation against the inherited default", async () => {
+    const h = harness({
+      default: { allow: ["commit"] },
+      branches: [{ matches: ["main"], overrides: {} }],
+    })
+    h.responses.selects.push(
+      "branches",
+      0,
+      "operations",
+      "commit",
+      "ask",
+      "done",
+      "done",
+      "done",
+      "done",
+    )
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.current().branches[0]?.overrides).toEqual({ commit: "ask" })
   })
 
   test("resets after confirmation and stores no policy", async () => {

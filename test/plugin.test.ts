@@ -4,7 +4,14 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import plugin from "../src/index"
-import type { BranchPolicy, Config } from "../src/core"
+import {
+  OPS,
+  type BranchPolicy,
+  type BranchRulePolicy,
+  type Config,
+  type Effect,
+  type GitOp,
+} from "../src/core"
 import { MIGRATION_KEY, MIGRATION_MARKER, SETTINGS_KEY, sanitizeSettings, type PluginSettings } from "../src/settings"
 
 type Evaluation = {
@@ -43,12 +50,37 @@ const policyOf = (value: BranchPolicy | undefined) => ({
   deny: value?.deny ?? [],
 })
 
-/** Convert the old options shape to the settings shape the tests express. */
+/** Expand a legacy-style policy into a full override map. */
+function fullOverrides(policy: BranchPolicy): Partial<Record<GitOp, Effect>> {
+  const overrides: Partial<Record<GitOp, Effect>> = {}
+  for (const op of OPS) {
+    overrides[op] = policy.deny?.includes(op)
+      ? "deny"
+      : policy.ask?.includes(op)
+        ? "ask"
+        : policy.allow?.includes(op)
+          ? "allow"
+          : "deny"
+  }
+  return overrides
+}
+
+function ruleOf(matches: string[], policy: BranchPolicy): BranchRulePolicy {
+  return { matches, overrides: fullOverrides(policy) }
+}
+
+/** Convert the test config into the settings shape the plugin consumes. */
 function settingsOf(config: Config): PluginSettings {
   return sanitizeSettings({
     default: policyOf(config.default),
-    branches: Object.entries(config.branches ?? {}).map(([match, value]) => ({ match, ...policyOf(value) })),
-    repos: Object.entries(config.repos ?? {}).map(([match, value]) => ({ match, ...policyOf(value) })),
+    branches: (config.branches ?? []).map((value) => ({
+      matches: [...value.matches],
+      overrides: value.overrides,
+    })),
+    repos: Object.entries(config.repos ?? {}).map(([match, value]) => ({
+      matches: [match],
+      overrides: value.overrides,
+    })),
   })
 }
 
@@ -155,7 +187,7 @@ async function createHarness(
 describe("branch-guard plugin", () => {
   const base: Config = {
     default: { allow: ["commit", "push"] },
-    branches: { main: { allow: [] } },
+    branches: [ruleOf(["main"], { allow: [] })],
   }
 
   test("registers one evaluate hook", async () => {
@@ -197,8 +229,8 @@ describe("branch-guard plugin", () => {
   test("the repo override wins over the branch rule", async () => {
     const config: Config = {
       default: { allow: ["push"] },
-      branches: { main: { allow: [] } },
-      repos: { [MAIN_REPO]: { allow: ["commit"] } },
+      branches: [ruleOf(["main"], { allow: [] })],
+      repos: { [MAIN_REPO]: { overrides: { commit: "allow" } } },
     }
     const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
@@ -266,7 +298,7 @@ describe("branch-guard plugin", () => {
   test("asks for a mutation listed in ask on a protected branch", async () => {
     const config: Config = {
       default: { allow: ["commit", "push"] },
-      branches: { main: { allow: [], ask: ["commit"] } },
+      branches: [ruleOf(["main"], { allow: [], ask: ["commit"] })],
     }
     const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
@@ -277,7 +309,7 @@ describe("branch-guard plugin", () => {
   test("denies mutations not listed in ask on a protected branch", async () => {
     const config: Config = {
       default: { allow: ["commit", "push"] },
-      branches: { main: { allow: [], ask: ["commit"] } },
+      branches: [ruleOf(["main"], { allow: [], ask: ["commit"] })],
     }
     const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git push"])
@@ -287,7 +319,7 @@ describe("branch-guard plugin", () => {
   test("a denied resource wins over an asked resource in a compound command", async () => {
     const config: Config = {
       default: { allow: [] },
-      branches: { main: { allow: [], ask: ["commit"] } },
+      branches: [ruleOf(["main"], { allow: [], ask: ["commit"] })],
     }
     const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x", "git push"])
@@ -297,7 +329,7 @@ describe("branch-guard plugin", () => {
   test("an asked resource escalates a compound command with allowed resources", async () => {
     const config: Config = {
       default: { allow: ["add"] },
-      branches: { main: { allow: ["add"], ask: ["commit"] } },
+      branches: [ruleOf(["main"], { allow: ["add"], ask: ["commit"] })],
     }
     const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git add .", "git commit -m x"])
@@ -307,12 +339,54 @@ describe("branch-guard plugin", () => {
   test("the repo override replaces the branch ask", async () => {
     const config: Config = {
       default: { allow: [] },
-      branches: { main: { allow: [], ask: ["commit"] } },
-      repos: { [MAIN_REPO]: { allow: ["commit"] } },
+      branches: [ruleOf(["main"], { allow: [], ask: ["commit"] })],
+      repos: { [MAIN_REPO]: { overrides: { commit: "allow" } } },
     }
     const harness = await createHarness(settingsOf(config), MAIN_REPO)
     const event = await harness.evaluate("shell", ["git commit -m x"])
     expect(event.effect).toBe("allow")
+  })
+
+  test("a branch rule can cover several branches", async () => {
+    const config: Config = {
+      default: { allow: ["commit"] },
+      branches: [ruleOf(["main", "master"], { allow: [], ask: ["commit"] })],
+    }
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
+    const event = await harness.evaluate("shell", ["git commit -m x"])
+    expect(event.effect).toBe("ask")
+  })
+
+  test("a later branch rule overrides earlier operations", async () => {
+    const config: Config = {
+      default: { allow: ["commit", "push"] },
+      branches: [
+        { matches: ["main"], overrides: { commit: "ask", push: "ask" } },
+        { matches: ["main"], overrides: { push: "allow" } },
+      ],
+    }
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
+
+    const commit = await harness.evaluate("shell", ["git commit -m x"])
+    expect(commit.effect).toBe("ask")
+
+    const push = await harness.evaluate("shell", ["git push"])
+    expect(push.effect).toBe("allow")
+  })
+
+  test("a sparse repo rule inherits the branch rule for unset operations", async () => {
+    const config: Config = {
+      default: { allow: ["commit", "push"] },
+      branches: [{ matches: ["main"], overrides: { push: "ask" } }],
+      repos: { [MAIN_REPO]: { overrides: { commit: "allow" } } },
+    }
+    const harness = await createHarness(settingsOf(config), MAIN_REPO)
+
+    const commit = await harness.evaluate("shell", ["git commit -m x"])
+    expect(commit.effect).toBe("allow")
+
+    const push = await harness.evaluate("shell", ["git push"])
+    expect(push.effect).toBe("ask")
   })
 
   test("does not downgrade an ask already resolved by the core", async () => {
@@ -368,7 +442,7 @@ describe("branch-guard plugin", () => {
     const storage = new Map<string, unknown>()
     const before = settingsOf({
       default: { allow: [] },
-      branches: { main: { allow: [], ask: ["add", "commit"] } },
+      branches: [ruleOf(["main"], { allow: [], ask: ["add", "commit"] })],
     })
     const kleys = await createHarness(before, MAIN_REPO, undefined, storage)
     const other = await createHarness(undefined, FEATURE_REPO, undefined, storage)
@@ -378,8 +452,8 @@ describe("branch-guard plugin", () => {
 
     const after = settingsOf({
       default: { allow: [] },
-      branches: { main: { allow: [], ask: ["add", "commit"] } },
-      repos: { [MAIN_REPO]: { allow: ["add", "commit"] } },
+      branches: [ruleOf(["main"], { allow: [], ask: ["add", "commit"] })],
+      repos: { [MAIN_REPO]: { overrides: { add: "allow", commit: "allow" } } },
     })
     await other.set(after)
 
@@ -400,8 +474,8 @@ describe("branch-guard plugin", () => {
   test("a failed session lookup is retried on the next evaluation", async () => {
     const config: Config = {
       default: { allow: [] },
-      branches: { main: { allow: [], ask: ["commit"] } },
-      repos: { [MAIN_REPO]: { allow: ["commit"] } },
+      branches: [ruleOf(["main"], { allow: [], ask: ["commit"] })],
+      repos: { [MAIN_REPO]: { overrides: { commit: "allow" } } },
     }
     const harness = await createHarness(settingsOf(config), MAIN_REPO)
     harness.failSessionLookup(1)

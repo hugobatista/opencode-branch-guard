@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test"
-import { decide, decideAll, gitOp, gitOps, resolvePolicy, type Config } from "../src/core"
+import {
+  OPS,
+  decide,
+  decideAll,
+  defaultSetting,
+  gitOp,
+  gitOps,
+  resolveEffect,
+  resolvePolicy,
+  type Config,
+  type ResolvedPolicy,
+} from "../src/core"
 
 describe("gitOp", () => {
   test("returns the mutation for a plain command", () => {
@@ -47,50 +58,165 @@ describe("gitOps", () => {
   })
 })
 
+describe("defaultSetting", () => {
+  test("distinguishes allow, ask, hard deny and unset", () => {
+    const policy = { allow: ["commit"], ask: ["tag"], deny: ["reset"] }
+    expect(defaultSetting(policy, "commit")).toBe("allow")
+    expect(defaultSetting(policy, "tag")).toBe("ask")
+    expect(defaultSetting(policy, "reset")).toBe("never")
+    expect(defaultSetting(policy, "push")).toBe("unset")
+  })
+})
+
 describe("resolvePolicy", () => {
   const config: Config = {
     default: { allow: ["commit", "push"], ask: ["tag"], deny: ["reset"] },
-    branches: {
-      main: { allow: [], ask: ["commit"] },
-    },
+    branches: [{ matches: ["main"], overrides: { commit: "ask" } }],
     repos: {
-      "/repo": { allow: ["commit"], deny: ["push"] },
+      "/repo": { overrides: { commit: "allow", push: "deny" } },
     },
   }
 
-  test("falls back to default when no rule matches", () => {
-    expect(resolvePolicy(config, "feature", "/other")).toEqual({
-      allow: ["commit", "push"],
-      ask: ["tag"],
-      deny: ["reset"],
-    })
+  const effectOf = (policy: ResolvedPolicy, op: string) => {
+    if (policy.allow.includes(op)) return "allow"
+    if (policy.ask.includes(op)) return "ask"
+    return "deny"
+  }
+
+  test("uses the default when no rule matches", () => {
+    const policy = resolvePolicy(config, "feature", "/other")
+    expect(effectOf(policy, "commit")).toBe("allow")
+    expect(effectOf(policy, "push")).toBe("allow")
+    expect(effectOf(policy, "tag")).toBe("ask")
+    expect(effectOf(policy, "reset")).toBe("deny")
+    expect(effectOf(policy, "merge")).toBe("deny")
   })
 
-  test("branch rule replaces allow and ask, and unions deny with default", () => {
-    expect(resolvePolicy(config, "main", "/other")).toEqual({
-      allow: [],
-      ask: ["commit"],
-      deny: ["reset"],
-    })
+  test("a branch rule overrides only the operations it lists", () => {
+    const policy = resolvePolicy(config, "main", "/other")
+    expect(effectOf(policy, "commit")).toBe("ask")
+    // Not listed by the branch rule, so it inherits the default.
+    expect(effectOf(policy, "push")).toBe("allow")
+    expect(effectOf(policy, "tag")).toBe("ask")
   })
 
-  test("repo rule overrides the branch rule", () => {
-    expect(resolvePolicy(config, "main", "/repo")).toEqual({
-      allow: ["commit"],
-      ask: ["tag"],
-      deny: ["reset", "push"],
-    })
+  test("a repository rule layers over the branch rule", () => {
+    const policy = resolvePolicy(config, "main", "/repo")
+    expect(effectOf(policy, "commit")).toBe("allow")
+    expect(effectOf(policy, "push")).toBe("deny")
+    // Not listed by the repository rule; the branch does not list it either,
+    // so it inherits the default.
+    expect(effectOf(policy, "tag")).toBe("ask")
   })
 
-  test("ask falls back to the baseline when the rule omits it", () => {
-    // The repo rule omits `ask`, so the baseline `ask` applies.
-    expect(resolvePolicy(config, "main", "/repo").ask).toEqual(["tag"])
-    // A rule that sets `ask` replaces the baseline.
-    expect(resolvePolicy(config, "main", "/other").ask).toEqual(["commit"])
+  test("a branch rule can list several branches", () => {
+    const multi: Config = {
+      default: { allow: ["commit"] },
+      branches: [{ matches: ["main", "master"], overrides: { commit: "ask" } }],
+    }
+    expect(effectOf(resolvePolicy(multi, "main", undefined), "commit")).toBe("ask")
+    expect(effectOf(resolvePolicy(multi, "master", undefined), "commit")).toBe("ask")
+    expect(effectOf(resolvePolicy(multi, "feature", undefined), "commit")).toBe("allow")
+  })
+
+  test("later branch rules override earlier ones per operation", () => {
+    const layered: Config = {
+      default: { allow: ["commit", "push", "merge"] },
+      branches: [
+        { matches: ["main", "release"], overrides: { commit: "ask", push: "ask", merge: "ask" } },
+        { matches: ["release"], overrides: { push: "allow" } },
+      ],
+    }
+    const release = resolvePolicy(layered, "release", undefined)
+    expect(effectOf(release, "commit")).toBe("ask")
+    expect(effectOf(release, "push")).toBe("allow")
+    expect(effectOf(release, "merge")).toBe("ask")
+
+    const main = resolvePolicy(layered, "main", undefined)
+    expect(effectOf(main, "push")).toBe("ask")
+  })
+
+  test("reversing branch rules changes the winner", () => {
+    const reversed: Config = {
+      default: { allow: ["push"] },
+      branches: [
+        { matches: ["release"], overrides: { push: "allow" } },
+        { matches: ["main", "release"], overrides: { push: "ask" } },
+      ],
+    }
+    expect(effectOf(resolvePolicy(reversed, "release", undefined), "push")).toBe("ask")
+  })
+
+  test("a repository override can override a branch override", () => {
+    const layered: Config = {
+      default: { allow: ["push"] },
+      branches: [{ matches: ["main"], overrides: { push: "deny" } }],
+      repos: { "/repo": { overrides: { push: "allow" } } },
+    }
+    expect(resolvePolicy(layered, "main", "/repo").allow).toContain("push")
+  })
+
+  test("a default hard deny cannot be overridden", () => {
+    const hard: Config = {
+      default: { deny: ["reset"] },
+      branches: [{ matches: ["main"], overrides: { reset: "allow" } }],
+      repos: { "/repo": { overrides: { reset: "allow" } } },
+    }
+    expect(resolvePolicy(hard, "main", "/repo").deny).toContain("reset")
   })
 
   test("fail-closed when no config is present", () => {
-    expect(resolvePolicy({}, "main", "/repo")).toEqual({ allow: [], ask: [], deny: [] })
+    const policy = resolvePolicy({}, "main", "/repo")
+    expect(policy.allow).toEqual([])
+    expect(policy.ask).toEqual([])
+    for (const op of OPS) expect(decide(op, policy).effect).toBe("deny")
+  })
+})
+
+describe("resolveEffect", () => {
+  const config: Config = {
+    default: { allow: ["commit"], ask: ["tag"], deny: ["reset"] },
+    branches: [{ matches: ["main"], overrides: { commit: "ask" } }],
+    repos: { "/repo": { overrides: { commit: "deny" } } },
+  }
+
+  test("reports the layer that decided", () => {
+    expect(resolveEffect(config, "feature", undefined, "commit")).toEqual({
+      effect: "allow",
+      source: "default",
+      hardDeny: false,
+      matched: undefined,
+    })
+    expect(resolveEffect(config, "main", undefined, "commit")).toEqual({
+      effect: "ask",
+      source: "branch",
+      hardDeny: false,
+      matched: "main",
+    })
+    expect(resolveEffect(config, "main", "/repo", "commit")).toEqual({
+      effect: "deny",
+      source: "repository",
+      hardDeny: false,
+      matched: "/repo",
+    })
+  })
+
+  test("marks a default deny as a hard deny", () => {
+    expect(resolveEffect(config, "main", "/repo", "reset")).toEqual({
+      effect: "deny",
+      source: "default",
+      hardDeny: true,
+      matched: undefined,
+    })
+  })
+
+  test("an unset operation resolves to deny from the default", () => {
+    expect(resolveEffect(config, undefined, undefined, "push")).toEqual({
+      effect: "deny",
+      source: "default",
+      hardDeny: false,
+      matched: undefined,
+    })
   })
 })
 

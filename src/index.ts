@@ -149,13 +149,13 @@ export default Plugin.define({
       if (!current.enabled) return
       const config = toConfig(current)
 
-      // The branch (and the git call that resolves it) is only needed when no
-      // repository rule matches; a repository rule replaces the branch rule.
+      // A repository rule overrides individual operations on top of the branch
+      // rule, so both layers may be needed. Resolve the directory when either
+      // kind of rule exists, and the branch whenever a branch rule exists.
       const needsDirectory = current.repos.length > 0 || current.branches.length > 0
       const directory = needsDirectory ? await sessionDirectory(ctx, event.sessionID) : undefined
-      const repoRule = directory !== undefined ? config.repos?.[directory] : undefined
       const branch =
-        current.branches.length > 0 && repoRule === undefined
+        current.branches.length > 0
           ? await currentBranch(directory ?? ctx.location.directory)
           : undefined
       const policy = resolvePolicy(config, branch, directory)

@@ -8,5 +8,13 @@
     "rootDir": "src"
   },
   "include": ["src"],
-  "exclude": ["src/gui.tsx", "src/settings-page.tsx", "src/debug-section.tsx"]
+  "exclude": [
+    "src/gui.tsx",
+    "src/settings-page.tsx",
+    "src/rule-editor.tsx",
+    "src/policy-editor.tsx",
+    "src/preview-section.tsx",
+    "src/operation-picker.tsx",
+    "src/debug-section.tsx"
+  ]
 }

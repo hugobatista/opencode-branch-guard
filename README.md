@@ -87,10 +87,12 @@ feature branch, ask for `commit` on `main`, and deny `push` on `main`.
   the next command, without a restart.
 - Resolves the branch with `git -C <directory> branch --show-current`; the
   directory comes from the session (`ctx.session.get().location.directory`), not
-  the plugin instance. The branch is only resolved when no repository rule
-  matches.
-- Resolves the policy hierarchically: `repos[<directory>]` overrides
-  `branches[<branch>]`, which overrides `default`.
+  the plugin instance. A repository rule layers on top of the branch rule, so
+  the branch is resolved whenever branch rules exist.
+- Resolves each operation through the default policy, the matching branch
+  rules in order, and then the repository rule. A rule stores only its
+  exceptions; an operation without an override inherits the next layer. A
+  `deny` in the default policy is a hard deny.
 - Applies the same decision to every resource of a compound command, so
   `cd /tmp && git commit` is caught. Precedence across resources is
   `deny > ask > allow`.
@@ -175,30 +177,41 @@ you press **Save changes**. When the plugin is disabled, only **General → Enab
 
 ### Policy shape
 
-A policy is three comma-separated operation lists: `allow`, `ask` and `deny`.
+Each known git operation has one of four settings:
 
-| Effect | Result |
+| Setting | Result |
 |---|---|
-| `allow` | The operation runs without prompting. |
-| `ask` | The client asks the user to approve the operation. |
-| `deny` | The operation is blocked. The message explains why. |
+| Allow | The operation runs without prompting. |
+| Ask | The client asks the user to approve the operation. |
+| Deny | The operation is blocked in that rule. |
+| Not set / Inherit | The next layer decides. In the default policy, Not set means denied unless a rule allows it. |
 
-An operation missing from every list is denied. This keeps the plugin
-fail-closed. An empty list is the same as no operations in that list.
+The **default policy** is the baseline. A **branch rule** matches one or more
+exact branch names and overrides individual operations. **Branch rules are
+ordered**: when several match, each later rule overrides the earlier ones for
+the operations it sets. A **repository rule** overrides individual operations
+for one exact session directory, after every matching branch rule. An operation
+a rule does not list inherits the next layer.
+
+The Desktop page and the TUI show one row per operation with a selector. The
+JSON blocks below are reference shapes for the stored policy, not
+`opencode.json(c)` content.
 
 ### Settings fields
 
 | Field | Default | Description |
 |---|---|---|
 | Enabled | `true` | Enforce the policy. Off lets the host's own permissions decide. |
-| Default policy | all empty (fail-closed) | Baseline policy applied when no more specific rule matches. Any mutation missing from the resolved `allow` and `ask` is denied. |
-| Branch rules | none | One rule per exact branch name, resolved at command time from the VCS. |
-| Repository rules | none | One rule per absolute location directory. Takes precedence over branch rules and the default policy. |
+| Default policy | every operation Not set (fail-closed) | Baseline for every branch and repository. Not set denies the operation unless a rule allows it; Never is a hard deny no rule can override. |
+| Branch rules | none | Ordered rules, each matching one or more exact branch names. A later matching rule overrides earlier ones for the operations it sets. Stores only its overrides. |
+| Repository rules | none | One rule per absolute session directory. Its overrides win over the branch rule; unset operations still inherit the branch rule. |
 | Debug logging | `false` | Write `[branch-guard]` diagnostic lines to the plugin log file on the server. |
 
-Rules are edited as rows in the Desktop page and as list entries in the TUI.
-Each rule has a name (branch name or directory) and its own `allow`, `ask` and
-`deny` fields.
+Rules are edited as cards in the Desktop page and as list entries in the TUI.
+Each rule has one or more exact branch names, or one directory, and only its
+exceptions. Branch rules also have a position in the override order. The Desktop
+rule editor shows the inherited effect next to every operation and has
+**Inherit all** and **Deny all** actions.
 
 ### Debug log
 
@@ -224,63 +237,56 @@ the options again; re-enter the policy in **Settings → Branch Guard** (Desktop
 or `/branch-guard` (TUI). Until settings exist, the plugin is fail-closed and
 denies every git mutation.
 
-### Effects and precedence
+Rules store only their exceptions. The old rule lists are read as full
+overrides, so an existing policy keeps exactly the same decisions until you edit
+it. A legacy `match` string becomes a one-branch `matches` list.
 
-Precedence is **`deny > ask > allow`**:
-
-1. If the operation is in `deny`, it is denied. This wins over every other list.
-2. Otherwise, if it is in `ask`, the client asks the user.
-3. Otherwise, if it is in `allow`, it runs.
-4. Otherwise, it is denied (fail-closed).
-
-An operation listed in both `ask` and `allow` is asked. `deny` always wins.
-
-When OpenCode checks a compound command, the plugin aggregates every resource
-with the same precedence: one `deny` blocks the command, otherwise one `ask`
-escalates it, otherwise it is allowed.
+Branch rules are ordered and may overlap. A later matching branch rule
+overrides the earlier one for the operations it sets; operations it does not
+list inherit from the previous matching rule. Repository rules apply after every
+branch rule. The stored settings and the RPC shape changed; the migration is
+transparent.
 
 ### How a policy is resolved
 
-For a command on branch `B` in directory `D`:
+For an operation on branch `B` in directory `D`:
 
-1. `base` is `default`.
-2. `rule` is `repos[D]` if present, otherwise `branches[B]`, otherwise nothing.
-3. `allow` is `rule.allow`, or `base.allow`, or `[]`.
-4. `ask` is `rule.ask`, or `base.ask`, or `[]`.
-5. `deny` is `base.deny` followed by `rule.deny`.
+1. If the default policy says **Never**, the operation is denied. No branch or
+   repository rule can override this.
+2. Otherwise, start with the default policy: Allow, Ask, or Not set (denied).
+3. Apply every branch rule that lists `B`, in order. Each rule that sets the
+   operation overrides the previous value; an operation it does not set keeps
+   the previous value.
+4. Apply the repository rule for `D`. Its overrides win over the branch chain;
+   operations it does not set keep the branch result.
+5. Every operation not allowed or asked is denied. This keeps the plugin
+   fail-closed.
 
-`allow` and `ask` **replace** the baseline. `deny` **unions** with the baseline.
-Every rule stores all three lists, so an empty list in a rule replaces the
-baseline list with an empty one; it does not inherit. Repeat the operations in
-the rule when you want them there.
+The **Preview** in the Desktop settings shows the winning rule for each
+operation, including `branch rule (main, master)` and `repository rule
+(/path)`. Use **Never** in the default policy for a block that no rule may lift.
 
-Because `deny` only unions with the baseline, a `repos` rule does not inherit
-the `deny` of the matching `branches` rule. Repeat the operation in the `repos`
-rule if you need it there.
-
-### Recognized git operations
-
-`add`, `branch`, `checkout`, `cherry-pick`, `clean`, `commit`, `merge`, `mv`,
-`push`, `rebase`, `reset`, `restore`, `revert`, `rm`, `stash`, `switch`, `tag`.
-
-Anything not in this list is treated as read-only and passes. The branch is
-matched exactly with `git branch --show-current`. There are no globs.
+When OpenCode checks a compound command, the plugin aggregates every resource
+with `deny > ask > allow`: one denied operation blocks the command, otherwise
+one ask escalates it, otherwise it runs.
 
 ### Examples
 
-Each example shows the equivalent policy shape. Enter the same operations in the
-Desktop page or the TUI prompts; the JSON blocks are reference shapes, not
-`opencode.json(c)` content.
+Each example shows the stored policy shape. Use the Desktop page or the TUI
+selector to enter the same values; the JSON blocks are reference shapes, not
+`opencode.json(c)` content. A rule only stores its exceptions: an operation it
+does not list inherits the next layer.
 
 #### Common recipes
 
 | Goal | Use |
 |---|---|
-| Allow work on normal branches, ask on protected branches | `default.allow` plus `branches.<name>.ask` |
-| Block every mutation on protected branches | `branches.<name>: { "allow": [] }` |
-| Ask for every mutation | `default: { "ask": [...] }` |
-| Block one operation everywhere | `default: { "deny": ["push"] }` |
-| Different policy for one checkout | `repos: { "/path": { ... } }` |
+| Allow work on normal branches, ask on protected branches | `default.allow` plus a branch rule with `matches` and `ask` overrides |
+| Block every mutation on protected branches | The rule editor's **Deny all** action (a `deny` override for every operation) |
+| Ask for every mutation | `default.ask` with every operation |
+| Block one operation everywhere | `default.deny` (Never is absolute) |
+| Different policy for one checkout | Repository `overrides` on top of the branch chain |
+| Group branches and add an exception | Two ordered branch rules; the later one overrides only its operations |
 
 #### 1. Allow on normal branches, ask on protected branches
 
@@ -289,16 +295,15 @@ Desktop page or the TUI prompts; the JSON blocks are reference shapes, not
   "default": {
     "allow": ["add", "checkout", "switch", "commit", "merge", "push", "rebase", "stash"]
   },
-  "branches": {
-    "main": {
-      "allow": [],
-      "ask": ["add", "checkout", "switch", "commit", "merge", "push", "rebase", "stash"]
-    },
-    "master": {
-      "allow": [],
-      "ask": ["add", "checkout", "switch", "commit", "merge", "push", "rebase", "stash"]
+  "branches": [
+    {
+      "matches": ["main", "master"],
+      "overrides": {
+        "add": "ask", "checkout": "ask", "switch": "ask", "commit": "ask",
+        "merge": "ask", "push": "ask", "rebase": "ask", "stash": "ask"
+      }
     }
-  }
+  ]
 }
 ```
 
@@ -311,28 +316,30 @@ Desktop page or the TUI prompts; the JSON blocks are reference shapes, not
 | `git tag` | `deny` | `deny` |
 | `git status` | `allow` | `allow` |
 
-`allow` and `ask` replace the baseline. On `main`, `allow` is empty and `ask`
-lists the operations, so the listed ones ask. Anything else is denied.
+The branch rule lists two exact branches. `reset` and `tag` are not in the
+default allow list, so they stay denied on every branch.
 
 #### 2. Block every mutation on protected branches
+
+Use the rule editor's **Deny all** action. It writes a `deny` override for all
+17 operations:
 
 ```jsonc
 {
   "default": { "allow": ["commit", "push"] },
-  "branches": {
-    "main": { "allow": [] },
-    "master": { "allow": [] }
-  }
+  "branches": [
+    {
+      "matches": ["main", "master"],
+      "overrides": {
+        "add": "deny", "branch": "deny", "checkout": "deny", "cherry-pick": "deny",
+        "clean": "deny", "commit": "deny", "merge": "deny", "mv": "deny", "push": "deny",
+        "rebase": "deny", "reset": "deny", "restore": "deny", "revert": "deny",
+        "rm": "deny", "stash": "deny", "switch": "deny", "tag": "deny"
+      }
+    }
+  ]
 }
 ```
-
-| Command | Feature branch | `main` / `master` |
-|---|---|---|
-| `git commit` | `allow` | `deny` |
-| `git push` | `allow` | `deny` |
-| `git status` | `allow` | `allow` |
-
-An empty `allow` with no `ask` denies every mutation.
 
 #### 3. Ask for every mutation
 
@@ -344,21 +351,17 @@ An empty `allow` with no `ask` denies every mutation.
 }
 ```
 
-Every mutation asks on every branch. Read-only commands pass. Nothing is blocked,
-so the user decides.
+Every mutation asks on every branch. Read-only commands pass. The user decides
+each one.
 
-#### 4. Ask on `main`, hard-deny `push`
+#### 4. Ask on `main`, hard-deny `push` there
 
 ```jsonc
 {
   "default": { "allow": ["commit", "push"] },
-  "branches": {
-    "main": {
-      "allow": [],
-      "ask": ["commit"],
-      "deny": ["push"]
-    }
-  }
+  "branches": [
+    { "matches": ["main"], "overrides": { "commit": "ask", "push": "deny" } }
+  ]
 }
 ```
 
@@ -368,8 +371,8 @@ so the user decides.
 | `git push` | `allow` | `deny` |
 | `git merge` | `deny` | `deny` |
 
-On `main`, `commit` asks, `push` is denied, and `merge` is denied because it is
-missing from every list.
+`merge` is not in the default allow list, so it is denied in both scopes.
+`push` is denied only on `main`; a repository rule could still override it.
 
 #### 5. Block `push` everywhere
 
@@ -382,8 +385,8 @@ missing from every list.
 }
 ```
 
-`deny` wins over `allow`. `push` is blocked on every branch, even though the
-other mutations are allowed.
+A `deny` in the default policy is a hard deny. `push` is blocked on every branch
+and in every repository, even if a rule sets it to allow.
 
 #### 6. Allow only a small set of operations
 
@@ -401,44 +404,76 @@ branch. This is the strictest permissive form.
 ```jsonc
 {
   "default": { "allow": ["commit", "push", "merge"] },
-  "branches": {
-    "release": {
-      "allow": [],
-      "ask": ["merge", "tag"],
-      "deny": ["push", "reset", "clean"]
+  "branches": [
+    {
+      "matches": ["release"],
+      "overrides": { "merge": "ask", "tag": "ask", "push": "deny", "reset": "deny", "clean": "deny" }
     }
-  }
+  ]
 }
 ```
 
-On the branch named exactly `release`: `merge` and `tag` ask, `push`, `reset`,
-and `clean` are denied, and everything else is denied. Branch names match
+On the branch named exactly `release`: `merge` and `tag` ask; `push`, `reset`
+and `clean` are denied; `commit` inherits the default allow. Branch names match
 exactly. There are no globs.
 
 #### 8. Per-repository override
 
 Allow work in a single checkout even on a protected branch by keying it on the
-location directory:
+session directory:
 
 ```jsonc
 {
   "default": { "allow": ["commit", "push"] },
-  "branches": {
-    "main": { "allow": [], "ask": ["commit"], "deny": ["push"] }
-  },
-  "repos": {
-    "/home/you/code/projects/scratch": {
-      "allow": ["add", "commit", "push", "reset", "stash", "switch"]
+  "branches": [
+    { "matches": ["main"], "overrides": { "commit": "ask", "push": "deny" } }
+  ],
+  "repos": [
+    {
+      "matches": ["/home/you/code/projects/scratch"],
+      "overrides": { "commit": "allow", "push": "allow", "reset": "allow" }
     }
-  }
+  ]
 }
 ```
 
-In `/home/you/code/projects/scratch` the repo rule replaces the branch `allow`
-and `ask`, so `commit` runs without prompting. The repo rule omits `deny`, so it
-inherits only `default.deny` (empty here), not the branch `deny`.
+In `/home/you/code/projects/scratch` the repository rule overrides `commit`,
+`push` and `reset`. Operations it does not list still follow the `main` branch
+rule, then the default. A worktree is a different directory: add its exact path
+as another rule if it needs the same exceptions.
 
-#### 9. Compound commands
+#### 9. Group branches and add an exception
+
+Branch rules are ordered. The later rule overrides only the operations it sets,
+so an exception does not repeat the whole group policy:
+
+```jsonc
+{
+  "default": { "allow": ["commit", "push", "merge"] },
+  "branches": [
+    {
+      "matches": ["main", "master", "release"],
+      "overrides": { "commit": "ask", "push": "ask", "merge": "ask" }
+    },
+    {
+      "matches": ["release"],
+      "overrides": { "push": "allow" }
+    }
+  ]
+}
+```
+
+| Command | `main` / `master` | `release` |
+|---|---|---|
+| `git commit` | `ask` (rule 1) | `ask` (rule 1) |
+| `git push` | `ask` (rule 1) | **`allow` (rule 2)** |
+| `git merge` | `ask` (rule 1) | `ask` (rule 1) |
+
+If the two rules were reversed, `release` would get `push: ask` from rule 1.
+Use **Move up** / **Move down** in the Desktop page or TUI to change the order.
+A branch may appear in several rules.
+
+#### 10. Compound commands
 
 ```jsonc
 {
@@ -455,23 +490,16 @@ inherits only `default.deny` (empty here), not the branch `deny`.
 The plugin applies the policy to every resource of the command. Precedence is
 `deny > ask > allow`.
 
-#### 10. Effect precedence
+#### 11. Effect precedence
 
 ```jsonc
 {
-  "default": { "allow": ["commit"], "ask": ["commit"], "deny": [] }
+  "default": { "allow": ["commit"], "ask": ["commit"] }
 }
 ```
 
-`commit` is in both `allow` and `ask`, so it asks. `ask` wins over `allow`.
-
-```jsonc
-{
-  "default": { "allow": ["commit"], "ask": ["commit"], "deny": ["commit"] }
-}
-```
-
-Adding `commit` to `deny` blocks it. `deny` wins over everything.
+`commit` is in both `allow` and `ask`, so it asks: `ask` wins over `allow`.
+A `deny` in the default policy wins over both and cannot be overridden.
 
 ## Limitations
 
@@ -509,14 +537,18 @@ It is a guardrail against accidental mutations, not a security boundary.
 
 After configuring, restart OpenCode and try:
 
-1. On `main` with an empty default policy: ask the agent to run `git commit` —
-   the command is denied with `Blocked: git commit is not allowed by config`.
-2. On `main` with `ask` = `commit`: the same command opens a permission prompt.
-3. On a feature branch: the same command is allowed by the default policy.
+1. With an empty default policy: ask the agent to run `git commit` — the command
+   is denied with `Blocked: git commit is not allowed by config`.
+2. With the default set to ask for `commit`: the same command opens a permission
+   prompt.
+3. With the default set to allow `commit` on a feature branch: the same command
+   runs without a prompt.
 4. `git status` and `git log` are always allowed.
-5. In a directory with a repository rule, the repository policy applies.
-6. On `main` with `allow` empty, `ask` = `commit`, `deny` = `push`:
-   `git push` is denied, and `git commit` asks.
+5. In a directory with a repository rule, its overrides apply; operations it does
+   not list still follow the branch rule.
+6. With the default allowing `commit` and `push`, and a `main` branch rule that
+   asks for `commit` and denies `push`: `git push` is denied and `git commit`
+   asks on `main`.
 
 ## Uninstall
 
@@ -537,15 +569,18 @@ bun run build       # server, RPC, TUI and Desktop bundles in dist/
 bun run check:package
 ```
 
-- `src/core.ts` — pure logic: git operation parsing, policy resolution, and the
-  `allow`/`ask`/`deny` decision. No OpenCode imports. Fully unit-tested.
-- `src/settings.ts` — the shared policy shape, sanitisation and the conversion
-  to the core `Config`.
+- `src/core.ts` — pure logic: git operation parsing, layered policy resolution,
+  and the `allow`/`ask`/`deny` decision. No OpenCode imports. Fully unit-tested.
+- `src/settings.ts` — the shared policy shape, sanitisation, legacy-rule
+  migration and the conversion to the core `Config`.
+- `src/settings-store.ts` — the storage-backed settings readers and writers.
 - `src/index.ts` — the server plugin (`id: "branch-guard"`), a
-  `Plugin.define({ id, setup })` from `@opencode/plugin`. It owns the settings
-  storage, registers the settings RPC, and hooks `ctx.permission.hook("evaluate")`.
+  `Plugin.define({ id, setup })` from `@opencode/plugin`. It registers the
+  settings RPC and hooks `ctx.permission.hook("evaluate")`.
 - `src/tui.ts` + `src/tui-settings.ts` — TUI command and native settings dialogs.
 - `src/gui.tsx` + `src/settings-page.tsx` — Desktop settings page.
+- `src/rule-editor.tsx`, `src/policy-editor.tsx`, `src/preview-section.tsx`,
+  `src/operation-picker.tsx` — the Desktop rule/default editors and preview.
 - `src/rpc.ts` — the shared `get`/`set`/`reset` contract and `updated` event.
 - `scripts/build.ts` — bundles `src/index.ts`, `src/rpc.ts` and `src/tui.ts`,
   emits declarations, then builds the Desktop bundle with Vite.

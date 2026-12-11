@@ -13,15 +13,20 @@ const Policy = {
   additionalProperties: false,
 } as const
 
+const Effect = { type: "string", enum: ["allow", "ask", "deny"] } as const
+
 const Rule = {
   type: "object",
   properties: {
+    // `match` is the pre-0.3 string form; `matches` is the current list.
     match: { type: "string" },
+    matches: { type: "array", items: { type: "string" } },
+    overrides: { type: "object", additionalProperties: Effect },
+    // Legacy shape, read as full overrides before storing.
     allow: { type: "array", items: { type: "string" } },
     ask: { type: "array", items: { type: "string" } },
     deny: { type: "array", items: { type: "string" } },
   },
-  required: ["match", "allow", "ask", "deny"],
   additionalProperties: false,
 } as const
 

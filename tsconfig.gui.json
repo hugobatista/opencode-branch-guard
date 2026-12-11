@@ -9,6 +9,10 @@
   "include": [
     "src/gui.tsx",
     "src/settings-page.tsx",
+    "src/operation-picker.tsx",
+    "src/policy-editor.tsx",
+    "src/preview-section.tsx",
+    "src/rule-editor.tsx",
     "src/debug-section.tsx",
     "src/core.ts",
     "src/rpc.ts",

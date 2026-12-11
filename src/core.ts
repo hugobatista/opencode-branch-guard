@@ -40,10 +40,43 @@ export type BranchPolicy = {
   deny?: string[]
 }
 
+/** A rule's exceptions. Operations without an override inherit the next layer. */
+export type RulePolicy = {
+  readonly overrides: Readonly<Partial<Record<GitOp, Effect>>>
+}
+
+/** A branch rule applies to every branch in `matches`. */
+export type BranchRulePolicy = RulePolicy & {
+  readonly matches: readonly string[]
+}
+
 export type Config = {
   default?: BranchPolicy
-  branches?: Record<string, BranchPolicy>
-  repos?: Record<string, BranchPolicy>
+  /** Ordered: later matching rules override earlier ones for the operations they set. */
+  branches?: readonly BranchRulePolicy[]
+  /** Keyed by the exact session directory. */
+  repos?: Record<string, RulePolicy>
+}
+
+export type DefaultSetting = "allow" | "ask" | "never" | "unset"
+
+/** Where a git operation stands in the default policy. */
+export function defaultSetting(policy: BranchPolicy, op: GitOp): DefaultSetting {
+  if (policy.deny?.includes(op) ?? false) return "never"
+  if (policy.ask?.includes(op) ?? false) return "ask"
+  if (policy.allow?.includes(op) ?? false) return "allow"
+  return "unset"
+}
+
+export type PolicySource = "default" | "branch" | "repository"
+
+export type ResolvedEffect = {
+  readonly effect: Effect
+  readonly source: PolicySource
+  /** A default `deny` cannot be overridden by a branch or repository rule. */
+  readonly hardDeny: boolean
+  /** The branch rule's matches or the repository directory that set it. */
+  readonly matched?: string
 }
 
 export type ResolvedPolicy = {
@@ -99,22 +132,72 @@ export function gitOps(resources: readonly string[]): GitOp[] {
   return ops
 }
 
-// Resolve the effective policy for a command. `repos[directory]` overrides
-// `branches[branch]`, which overrides `default`. A rule's `allow` and `ask`
-// replace the baseline; its `deny` unions with the baseline. No resolved
-// `allow` means no mutation is permitted (fail-closed).
+function defaultEffect(policy: BranchPolicy, op: GitOp): Effect {
+  const setting = defaultSetting(policy, op)
+  return setting === "ask" ? "ask" : setting === "allow" ? "allow" : "deny"
+}
+
+// Resolve one operation through the layers. A default `deny` is absolute. For
+// the rest, branch rules apply in order (later matching rules win per
+// operation), then the repository rule.
+export function resolveEffect(
+  config: Config,
+  branch: string | undefined,
+  directory: string | undefined,
+  op: GitOp,
+): ResolvedEffect {
+  const base = config.default ?? {}
+  if (defaultSetting(base, op) === "never") {
+    return { effect: "deny", source: "default", hardDeny: true }
+  }
+
+  let effect = defaultEffect(base, op)
+  let source: PolicySource = "default"
+  let matched: string | undefined
+
+  if (branch !== undefined) {
+    for (const rule of config.branches ?? []) {
+      if (!rule.matches.includes(branch)) continue
+      const override = rule.overrides[op]
+      if (override === undefined) continue
+      effect = override
+      source = "branch"
+      matched = rule.matches.join(", ")
+    }
+  }
+
+  const repos = config.repos
+  const repoRule =
+    directory !== undefined && repos !== undefined && Object.hasOwn(repos, directory)
+      ? repos[directory]
+      : undefined
+  const repoEffect = repoRule?.overrides[op]
+  if (repoEffect !== undefined) {
+    effect = repoEffect
+    source = "repository"
+    matched = directory
+  }
+
+  return { effect, source, hardDeny: false, matched }
+}
+
+// Resolve the effective lists for a command. Explicit denies are listed; an
+// operation that no layer sets is left out, so `decide` reports it as not
+// allowed. Both cases deny (fail-closed).
 export function resolvePolicy(
   config: Config,
   branch: string | undefined,
   directory: string | undefined,
 ): ResolvedPolicy {
-  const base = config.default ?? {}
-  const branchRule = branch !== undefined ? config.branches?.[branch] : undefined
-  const repoRule = directory !== undefined ? config.repos?.[directory] : undefined
-  const rule = repoRule ?? branchRule
-  const allow = rule?.allow ?? base.allow ?? []
-  const ask = rule?.ask ?? base.ask ?? []
-  const deny = [...(base.deny ?? []), ...(rule?.deny ?? [])]
+  const allow: string[] = []
+  const ask: string[] = []
+  const deny: string[] = []
+  for (const op of OPS) {
+    const resolved = resolveEffect(config, branch, directory, op)
+    if (resolved.effect === "allow") allow.push(op)
+    else if (resolved.effect === "ask") ask.push(op)
+    else if (resolved.hardDeny || resolved.source !== "default") deny.push(op)
+  }
   return { allow, ask, deny }
 }
 
