@@ -4,6 +4,8 @@ import { allOverrides, sanitizeSettings, type PluginSettings } from "../src/sett
 import { openBranchGuardSettings, type SettingsDialogState } from "../src/tui-settings"
 import { PLUGIN_VERSION } from "../src/version"
 import type { DebugInfo } from "../src/debug-client"
+import type { ApprovalEntryView, ApprovalOwnerSummary, ApprovalStats } from "../src/approvals"
+import type { ApprovalsClient } from "../src/approvals-client"
 
 type Responses = {
   selects: Array<string | number | undefined>
@@ -11,7 +13,14 @@ type Responses = {
   confirms: Array<boolean | undefined>
 }
 
-function harness(settings?: unknown) {
+function harness(
+  settings?: unknown,
+  approvalsInput?: {
+    stats?: ApprovalStats
+    owners?: ApprovalOwnerSummary[]
+    entries?: ApprovalEntryView[]
+  },
+) {
   let current = sanitizeSettings(settings)
   const saves: PluginSettings[] = []
   const alerts: unknown[] = []
@@ -19,7 +28,30 @@ function harness(settings?: unknown) {
   const responses: Responses = { selects: [], prompts: [], confirms: [] }
   let resets = 0
   let cleared = 0
+  let stats: ApprovalStats = approvalsInput?.stats ?? { entries: 0, projects: 0, projectOwners: 0, sessions: 0 }
+  const owners = approvalsInput?.owners ?? []
+  const entries = approvalsInput?.entries ?? []
+  const removed: string[] = []
+  const purged: number[] = []
   const debugInfo: DebugInfo = { path: "/tmp/branch-guard/debug.log", bytes: 2048 }
+
+  const approvals: ApprovalsClient = {
+    stats: async () => stats,
+    owners: async () => ({ owners }),
+    entries: async () => ({ entries }),
+    search: async () => ({ entries }),
+    remove: async (input) => {
+      removed.push(input.entryID)
+      return true
+    },
+    removeOwner: async () => true,
+    removeProject: async () => 1,
+    purge: async () => {
+      purged.push(stats.entries)
+      return owners.length
+    },
+    subscribe: () => () => {},
+  }
 
   const state: SettingsDialogState = {
     settings: () => current,
@@ -34,6 +66,11 @@ function harness(settings?: unknown) {
     debugInfo: () => debugInfo,
     clearDebug: async () => {
       cleared += 1
+    },
+    approvals,
+    approvalsStats: () => stats,
+    refreshApprovals: async () => {
+      stats = await approvals.stats()
     },
   }
 
@@ -56,7 +93,7 @@ function harness(settings?: unknown) {
     },
   } as unknown as Context
 
-  return { ctx, state, responses, saves, alerts, menus, resets: () => resets, cleared: () => cleared, current: () => current }
+  return { ctx, state, responses, saves, alerts, menus, removed, purged, resets: () => resets, cleared: () => cleared, current: () => current }
 }
 
 describe("branch-guard TUI settings", () => {
@@ -282,4 +319,105 @@ describe("branch-guard TUI settings", () => {
     await openBranchGuardSettings(h.ctx, h.state)
     expect(h.cleared()).toBe(1)
   })
+
+  test("changes the always scope", async () => {
+    const h = harness()
+    h.responses.selects.push("alwaysScope", "session", "done")
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.current().alwaysScope).toBe("session")
+    expect(h.saves).toHaveLength(1)
+  })
+
+  test("shows the stored approvals summary", async () => {
+    const h = harness(undefined, { stats: { entries: 3, projects: 1, projectOwners: 1, sessions: 1 } })
+    h.responses.selects.push("done")
+    await openBranchGuardSettings(h.ctx, h.state)
+    const menu = h.menus[0] as Array<{ title?: string; description?: string }>
+    expect(menu.find((option) => option.title === "Stored approvals")?.description).toBe("3 (1 project, 1 session)")
+  })
+
+  test("browses project approvals and backs out", async () => {
+    const owner: ApprovalOwnerSummary = {
+      scope: "project",
+      ownerID: "project_test",
+      projectID: "project_test",
+      directory: "/home/hugob/code/projects/branch-guard",
+      count: 1,
+      createdAt: 1000,
+      lastUsedAt: 2000,
+      active: true,
+    }
+    const entry: ApprovalEntryView = {
+      id: "entry_1",
+      op: "commit",
+      createdAt: 1000,
+      lastUsedAt: 2000,
+      uses: 1,
+      scope: "project",
+      ownerID: "project_test",
+      projectID: "project_test",
+      directory: owner.directory,
+      active: true,
+    }
+    const h = harness(undefined, {
+      stats: { entries: 1, projects: 1, projectOwners: 1, sessions: 0 },
+      owners: [owner],
+      entries: [entry],
+    })
+    h.responses.selects.push("approvals", "projects", 0, "done", "done", "done", "done")
+    await openBranchGuardSettings(h.ctx, h.state)
+    const titles = h.menus.flat().map((option) => (option as { title?: string }).title)
+    expect(titles).toContain("branch-guard")
+    expect(h.alerts).toHaveLength(0)
+  })
+
+  test("purges every stored approval after confirmation", async () => {
+    const h = harness(undefined, { stats: { entries: 2, projects: 1, projectOwners: 1, sessions: 0 } })
+    h.responses.selects.push("approvals", "purge", "done", "done")
+    h.responses.confirms.push(true)
+    await openBranchGuardSettings(h.ctx, h.state)
+    expect(h.purged).toEqual([2])
+  })
+
+
+  test("groups sessions by project in the sessions view", async () => {
+    const owner: ApprovalOwnerSummary = {
+      scope: "session",
+      ownerID: "ses_1",
+      projectID: "project_1",
+      directory: "/home/hugob/code/projects/branch-guard",
+      sessionID: "ses_1",
+      sessionTitle: "Fix prompts",
+      count: 1,
+      createdAt: 1000,
+      lastUsedAt: 2000,
+      active: true,
+    }
+    const entry: ApprovalEntryView = {
+      id: "entry_1",
+      op: "commit",
+      createdAt: 1000,
+      lastUsedAt: 2000,
+      uses: 1,
+      scope: "session",
+      ownerID: "ses_1",
+      projectID: "project_1",
+      directory: owner.directory,
+      sessionID: "ses_1",
+      sessionTitle: "Fix prompts",
+      active: true,
+    }
+    const h = harness(undefined, {
+      stats: { entries: 1, projects: 1, projectOwners: 0, sessions: 1 },
+      owners: [owner],
+      entries: [entry],
+    })
+    h.responses.selects.push("approvals", "sessions", 0, "done", "done", "done", "done")
+    await openBranchGuardSettings(h.ctx, h.state)
+    const menu = h.menus.find((options) =>
+      options.some((option) => (option as { category?: string }).category === "branch-guard"),
+    ) as Array<{ value?: unknown; category?: string }> | undefined
+    expect(menu?.find((option) => option.value === 0)?.category).toBe("branch-guard")
+  })
+
 })

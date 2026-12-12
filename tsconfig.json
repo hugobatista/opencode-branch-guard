@@ -22,6 +22,7 @@
     "src/policy-editor.tsx",
     "src/preview-section.tsx",
     "src/operation-picker.tsx",
-    "src/debug-section.tsx"
+    "src/debug-section.tsx",
+    "src/approvals-dialog.tsx"
   ]
 }

@@ -42,7 +42,7 @@ the branch and the checkout directory, then decides per git operation.
 | Default | Permissive (`allow`); `ask` only where configured | Deny (fail-closed); unlisted mutation is blocked |
 | Read-only commands | Need an explicit `allow` pattern | Pass automatically |
 | Compound commands | Scanner splits into command resources | Parses the git op; aggregates `deny > ask > allow` |
-| Persistence | "Allow always" saves project `allow` rules | Shared settings, edited in the TUI or Desktop |
+| Persistence | "Allow always" saves project `allow` rules | Shared settings; "Allow always" is mirrored per the Always scope |
 
 ### When to use which
 
@@ -85,6 +85,11 @@ feature branch, ask for `commit` on `main`, and deny `push` on `main`.
   runs once per location, so storage — not a per-location cache — is the source
   of truth: a save from any TUI or Desktop window applies to every location on
   the next command, without a restart.
+- Records the git operations approved in the host's **Allow always** replies for
+  its own prompts, according to the **Always scope** setting, and manages the
+  mirror in the settings page. A project approval covers every session; a
+  session approval covers its subagent sessions; **Ignore in Branch Guard**
+  records nothing.
 - Resolves the branch with `git -C <directory> branch --show-current`; the
   directory comes from the session (`ctx.session.get().location.directory`), not
   the plugin instance. A repository rule layers on top of the branch rule, so
@@ -205,6 +210,7 @@ JSON blocks below are reference shapes for the stored policy, not
 | Default policy | every operation Not set (fail-closed) | Baseline for every branch and repository. Not set denies the operation unless a rule allows it; Never is a hard deny no rule can override. |
 | Branch rules | none | Ordered rules, each matching one or more exact branch names. A later matching rule overrides earlier ones for the operations it sets. Stores only its overrides. |
 | Repository rules | none | One rule per absolute session directory. Its overrides win over the branch rule; unset operations still inherit the branch rule. |
+| Always scope | this project | What the host's **Allow always** reply means to Branch Guard: **Ignore in Branch Guard**, **this project**, or **this session** (including its subagents). See [Allow always approvals](#allow-always-approvals). |
 | Debug logging | `false` | Write `[branch-guard]` diagnostic lines to the plugin log file on the server. |
 
 Rules are edited as cards in the Desktop page and as list entries in the TUI.
@@ -212,6 +218,40 @@ Each rule has one or more exact branch names, or one directory, and only its
 exceptions. Branch rules also have a position in the override order. The Desktop
 rule editor shows the inherited effect next to every operation and has
 **Inherit all** and **Deny all** actions.
+
+### Allow always approvals
+
+OpenCode's **Allow always** saves a durable `allow` rule for the project. A
+Branch Guard `ask` is evaluated after that rule, so the host's saved rule alone
+does not stop the plugin from asking again. The plugin therefore records the git
+operations in the request, not the host's shell patterns.
+
+The **Always scope** setting chooses what the mirror means:
+
+| Always scope | Branch Guard behaviour |
+|---|---|
+| Ignore in Branch Guard | The plugin does not record the reply and keeps asking. The host still saves its own project rule. |
+| This project | The plugin stops asking in every session of the project. |
+| This session | The plugin stops asking only in the session where you approved it, including its subagent sessions. Other sessions ask again. |
+
+The mirror applies only to Branch Guard's own prompts. A core `ask` from your
+`permissions` config is never downgraded, and an explicit `deny` is never
+overridden. Removing an operation makes Branch Guard ask again for that
+operation; it does not remove the host's own saved rule. Existing mirror entries
+from an earlier version are migrated when possible: `git add *` becomes `add`,
+`git commit *` becomes `commit`, and patterns that do not name a git operation,
+such as `git -C *` or `tail *`, are discarded.
+
+Manage the mirror in **Settings → Branch Guard → Approvals**. The Projects view is
+grouped by project; the Sessions view groups root sessions by their project. The
+list stays usable with many projects. It shows
+the project path, the session title, the approved operations, the last use and
+the use count. You can remove one operation, remove every operation for a project
+or session, or purge everything. The purge is global and asks for confirmation.
+When the scope is **Ignore**, existing entries are kept but marked as not in use.
+
+The mirror is stored in the plugin's server storage, separate from the policy.
+**Reset settings** does not delete it; use **Approvals → Purge all** for that.
 
 ### Debug log
 
@@ -515,6 +555,11 @@ Also note that `branch` is treated as a mutation, so `git branch` and
 `git branch --show-current` are blocked or asked on a protected branch. Use
 `git rev-parse --abbrev-ref HEAD` if you need a read-only branch check there.
 
+The branch and repository policy uses the **session directory**. If the session
+is opened in a parent directory and the agent `cd`s into a repository, the
+plugin cannot see that repository. Open the session in the repository; the
+`Always` approval is still scoped to the session or project as configured.
+
 ### About `ask`
 
 The `ask` effect sends the operation to the OpenCode permission prompt. It has
@@ -525,9 +570,11 @@ these limits:
   `opencode.json(c)` blocks the command before the plugin sees it.
 - **Non-interactive clients decide how to handle `ask`.** A run without a user
   (for example CI) may reject or stall. Keep `deny` for those environments.
-- **"Allow always" may not stick.** Approving always saves a durable `allow`
-  rule, but the plugin hook still runs and can escalate the command to `ask`
-  again. Use `allow` in the Branch Guard settings for a permanent decision.
+- **"Allow always" is recorded.** The host still saves its durable project
+  `allow` rule, and Branch Guard records the approved git operations according
+  to the **Always scope** setting. With **Ignore in Branch Guard**, the plugin
+  does not record the reply and keeps asking. The mirror only covers Branch
+  Guard's own prompts; a core `ask` is unchanged.
 - **The plugin never downgrades.** If the core resolved an `ask` from your
   config, the plugin does not turn it into `allow`.
 
@@ -549,6 +596,13 @@ After configuring, restart OpenCode and try:
 6. With the default allowing `commit` and `push`, and a `main` branch rule that
    asks for `commit` and denies `push`: `git push` is denied and `git commit`
    asks on `main`.
+7. With **Always scope** set to **This project**, choose **Allow always** on a
+   `git commit` prompt on `main`. A later `git commit` in that project runs
+   without a prompt; a different project still asks.
+8. With **Always scope** set to **This session**, the same approval only stops
+   prompts in that session and its subagents; another session asks again.
+9. With **Always scope** set to **Ignore in Branch Guard**, **Allow always** does
+   not stop the Branch Guard prompt.
 
 ## Uninstall
 

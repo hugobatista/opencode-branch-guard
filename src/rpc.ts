@@ -15,6 +15,12 @@ const Policy = {
 
 const Effect = { type: "string", enum: ["allow", "ask", "deny"] } as const
 
+const AlwaysScope = { type: "string", enum: ["none", "project", "session"] } as const
+
+const ApprovalScope = { type: "string", enum: ["project", "session"] } as const
+
+const ApprovalSort = { type: "string", enum: ["lastUsed", "created", "name"] } as const
+
 const Rule = {
   type: "object",
   properties: {
@@ -38,8 +44,9 @@ const Settings = {
     branches: { type: "array", items: Rule },
     repos: { type: "array", items: Rule },
     debug: { type: "boolean" },
+    alwaysScope: AlwaysScope,
   },
-  required: ["enabled", "default", "branches", "repos", "debug"],
+  required: ["enabled", "default", "branches", "repos", "debug", "alwaysScope"],
   additionalProperties: false,
 } as const
 
@@ -66,5 +73,206 @@ export const BranchGuardSettingsRpc = Rpc.define({
   },
   events: {
     updated: { schema: Envelope },
+  },
+})
+
+const OwnerSummary = {
+  type: "object",
+  properties: {
+    scope: ApprovalScope,
+    ownerID: { type: "string" },
+    projectID: { type: "string" },
+    directory: { type: "string" },
+    sessionID: { type: "string" },
+    sessionTitle: { type: "string" },
+    originSessionID: { type: "string" },
+    count: { type: "integer" },
+    createdAt: { type: "number" },
+    lastUsedAt: { type: "number" },
+    active: { type: "boolean" },
+  },
+  required: ["scope", "ownerID", "projectID", "directory", "count", "createdAt", "active"],
+  additionalProperties: false,
+} as const
+
+const EntryView = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    op: { type: "string" },
+    createdAt: { type: "number" },
+    lastUsedAt: { type: "number" },
+    uses: { type: "integer" },
+    scope: ApprovalScope,
+    ownerID: { type: "string" },
+    projectID: { type: "string" },
+    directory: { type: "string" },
+    sessionID: { type: "string" },
+    sessionTitle: { type: "string" },
+    originSessionID: { type: "string" },
+    active: { type: "boolean" },
+  },
+  required: [
+    "id",
+    "op",
+    "createdAt",
+    "uses",
+    "scope",
+    "ownerID",
+    "projectID",
+    "directory",
+    "active",
+  ],
+  additionalProperties: false,
+} as const
+
+const Stats = {
+  type: "object",
+  properties: {
+    entries: { type: "integer" },
+    projects: { type: "integer" },
+    projectOwners: { type: "integer" },
+    sessions: { type: "integer" },
+    lastUsedAt: { type: "number" },
+  },
+  required: ["entries", "projects", "projectOwners", "sessions"],
+  additionalProperties: false,
+} as const
+
+const OwnersInput = {
+  type: "object",
+  properties: {
+    scope: ApprovalScope,
+    projectID: { type: "string" },
+    search: { type: "string" },
+    sort: ApprovalSort,
+    offset: { type: "integer", minimum: 0 },
+    limit: { type: "integer", minimum: 1, maximum: 100 },
+  },
+  additionalProperties: false,
+} as const
+
+const OwnersPage = {
+  type: "object",
+  properties: {
+    owners: { type: "array", items: OwnerSummary },
+    next: { type: "integer" },
+  },
+  required: ["owners"],
+  additionalProperties: false,
+} as const
+
+const EntriesInput = {
+  type: "object",
+  properties: {
+    scope: ApprovalScope,
+    ownerID: { type: "string" },
+    offset: { type: "integer", minimum: 0 },
+    limit: { type: "integer", minimum: 1, maximum: 100 },
+  },
+  required: ["scope", "ownerID"],
+  additionalProperties: false,
+} as const
+
+const EntriesPage = {
+  type: "object",
+  properties: {
+    owner: OwnerSummary,
+    entries: { type: "array", items: EntryView },
+    next: { type: "integer" },
+  },
+  required: ["entries"],
+  additionalProperties: false,
+} as const
+
+const SearchInput = {
+  type: "object",
+  properties: {
+    query: { type: "string" },
+    offset: { type: "integer", minimum: 0 },
+    limit: { type: "integer", minimum: 1, maximum: 100 },
+  },
+  required: ["query"],
+  additionalProperties: false,
+} as const
+
+const SearchPage = {
+  type: "object",
+  properties: {
+    entries: { type: "array", items: EntryView },
+    next: { type: "integer" },
+  },
+  required: ["entries"],
+  additionalProperties: false,
+} as const
+
+const RemoveInput = {
+  type: "object",
+  properties: {
+    scope: ApprovalScope,
+    ownerID: { type: "string" },
+    entryID: { type: "string" },
+  },
+  required: ["scope", "ownerID", "entryID"],
+  additionalProperties: false,
+} as const
+
+const OwnerInput = {
+  type: "object",
+  properties: {
+    scope: ApprovalScope,
+    ownerID: { type: "string" },
+  },
+  required: ["scope", "ownerID"],
+  additionalProperties: false,
+} as const
+
+const ProjectInput = {
+  type: "object",
+  properties: { projectID: { type: "string" } },
+  required: ["projectID"],
+  additionalProperties: false,
+} as const
+
+const PurgeInput = {
+  type: "object",
+  properties: { confirm: { type: "boolean" } },
+  required: ["confirm"],
+  additionalProperties: false,
+} as const
+
+const Removed = {
+  type: "object",
+  properties: { removed: { type: "boolean" } },
+  required: ["removed"],
+  additionalProperties: false,
+} as const
+
+const Purged = {
+  type: "object",
+  properties: { removed: { type: "integer" } },
+  required: ["removed"],
+  additionalProperties: false,
+} as const
+
+/**
+ * The approval mirror RPC. `owners` lists one summary per project or root
+ * session, so the settings UI never loads every approval at once. `entries`
+ * reads one owner, and `search` is the only flat result set.
+ */
+export const BranchGuardApprovalsRpc = Rpc.define({
+  id: "branch-guard.approvals",
+  methods: {
+    stats: { input: Empty, output: Stats },
+    owners: { input: OwnersInput, output: OwnersPage },
+    entries: { input: EntriesInput, output: EntriesPage },
+    search: { input: SearchInput, output: SearchPage },
+    remove: { input: RemoveInput, output: Removed },
+    removeOwner: { input: OwnerInput, output: Removed },
+    removeProject: { input: ProjectInput, output: Purged },
+    purge: { input: PurgeInput, output: Purged },
+  },
+  events: {
+    updated: { schema: Empty },
   },
 })

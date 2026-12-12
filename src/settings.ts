@@ -7,6 +7,9 @@ import {
   type GitOp,
   type RulePolicy,
 } from "./core"
+import type { AlwaysScope } from "./approvals"
+
+export type { AlwaysScope }
 
 /** The git operations a policy can allow, ask or deny. */
 export type Policy = {
@@ -41,6 +44,8 @@ export type PluginSettings = {
   readonly repos: Rule[]
   /** Write `[branch-guard]` diagnostic lines to the server log file. */
   readonly debug: boolean
+  /** What the host's "Allow always" reply means to Branch Guard. */
+  readonly alwaysScope: AlwaysScope
 }
 
 const EMPTY_POLICY: Policy = { allow: [], ask: [], deny: [] }
@@ -52,6 +57,14 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   branches: [],
   repos: [],
   debug: false,
+  alwaysScope: "project",
+}
+
+/** The labels shared by the TUI and Desktop scope pickers. */
+export const ALWAYS_SCOPE_LABEL: Record<AlwaysScope, string> = {
+  none: "ignore (keep asking)",
+  project: "this project",
+  session: "this session (and its subagents)",
 }
 
 export const SETTINGS_KEY = "settings"
@@ -280,12 +293,17 @@ function sanitizeRules(value: unknown, kind: "branches" | "repos"): Rule[] {
 /** Normalize stored or received settings, falling back to the fail-closed default. */
 export function sanitizeSettings(value: unknown): PluginSettings {
   const record = readRecord(value)
+  const alwaysScope: AlwaysScope =
+    record.alwaysScope === "none" || record.alwaysScope === "session" || record.alwaysScope === "project"
+      ? record.alwaysScope
+      : DEFAULT_SETTINGS.alwaysScope
   return {
     enabled: typeof record.enabled === "boolean" ? record.enabled : DEFAULT_SETTINGS.enabled,
     default: sanitizePolicy(record.default),
     branches: sanitizeRules(record.branches, "branches"),
     repos: sanitizeRules(record.repos, "repos"),
     debug: typeof record.debug === "boolean" ? record.debug : DEFAULT_SETTINGS.debug,
+    alwaysScope,
   }
 }
 

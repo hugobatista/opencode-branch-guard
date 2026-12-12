@@ -1,17 +1,9 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import { OPS, defaultSetting, type DefaultSetting, type Effect, type GitOp } from "./core"
-import {
-  EFFECT_LABEL,
-  allOverrides,
-  opCategory,
-  policySummary,
-  repositoryPathError,
-  ruleLabel,
-  ruleSummary,
-  setDefaultSetting,
-  type PluginSettings,
-  type Rule,
-} from "./settings"
+import { ALWAYS_SCOPE_LABEL, EFFECT_LABEL, allOverrides, opCategory, policySummary, repositoryPathError, ruleLabel, ruleSummary, setDefaultSetting, type AlwaysScope, type PluginSettings, type Rule } from "./settings"
+import { activeLabel, alwaysScopeDescription, basename, entryDescription, formatWhen, ownerSubtitle, ownerTitle } from "./approval-format"
+import type { ApprovalEntryView, ApprovalOwnerSummary, ApprovalStats } from "./approvals"
+import type { ApprovalsClient } from "./approvals-client"
 import { formatBytes, type DebugInfo } from "./debug-client"
 import { PLUGIN_VERSION } from "./version"
 
@@ -22,9 +14,23 @@ export type SettingsDialogState = {
   reset(): Promise<void>
   readonly debugInfo: () => DebugInfo | undefined
   clearDebug(): Promise<void>
+  readonly approvals: ApprovalsClient
+  readonly approvalsStats: () => ApprovalStats | undefined
+  refreshApprovals(): Promise<void>
 }
 
-type MainChoice = "enabled" | "default" | "branches" | "repos" | "debug" | "debugInfo" | "debugClear" | "reset" | "done"
+type MainChoice =
+  | "enabled"
+  | "default"
+  | "branches"
+  | "repos"
+  | "alwaysScope"
+  | "approvals"
+  | "debug"
+  | "debugInfo"
+  | "debugClear"
+  | "reset"
+  | "done"
 type RuleChoice = number | "add" | "done"
 type DefaultOpChoice = GitOp | "done"
 type RuleOpChoice = GitOp | "done"
@@ -449,10 +455,400 @@ async function editRules(
 async function reset(ctx: Context, state: SettingsDialogState): Promise<void> {
   const confirmed = await ctx.ui.dialog.confirm({
     title: "Reset Branch Guard settings?",
-    message: "The stored policy is removed. Every git mutation is denied until you configure a new policy.",
+    message:
+      "The stored policy is removed. Every git mutation is denied until you configure a new policy. Stored approvals are kept.",
     label: { confirm: "Reset", cancel: "Cancel" },
   })
   if (confirmed) await state.reset()
+}
+
+function approvalsSummary(stats: ApprovalStats | undefined, scope: AlwaysScope): string {
+  if (stats === undefined) return "loading…"
+  if (stats.entries === 0) return "none"
+  const base = `${stats.entries} (${stats.projects} project${stats.projects === 1 ? "" : "s"}, ${stats.sessions} session${stats.sessions === 1 ? "" : "s"})`
+  return scope === "none" ? `${base} · not in use` : base
+}
+
+function approvalMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause)
+}
+
+async function editAlwaysScope(ctx: Context, state: SettingsDialogState): Promise<void> {
+  const current = state.settings()
+  const scope = await ctx.ui.dialog.select<AlwaysScope>({
+    title: "Always scope",
+    options: [
+      { title: "Ignore in Branch Guard", value: "none", description: alwaysScopeDescription("none") },
+      { title: "Apply to this project", value: "project", description: alwaysScopeDescription("project") },
+      { title: "Apply to this session", value: "session", description: alwaysScopeDescription("session") },
+    ],
+    current: current.alwaysScope,
+  })
+  if (scope === undefined) return
+  await state.save({ ...current, alwaysScope: scope })
+}
+
+async function showEntry(
+  ctx: Context,
+  state: SettingsDialogState,
+  entry: ApprovalEntryView,
+): Promise<boolean> {
+  const choice = await ctx.ui.dialog.select<"remove" | "back">({
+    title: entry.op,
+    options: [
+      {
+        title: "Remove this approval",
+        value: "remove",
+        description: "Branch Guard will ask again for this git operation.",
+      },
+      { title: "Back", value: "back" },
+    ],
+  })
+  if (choice !== "remove") return false
+  const confirmed = await ctx.ui.dialog.confirm({
+    title: "Remove this approval?",
+    message: `Branch Guard will ask again for git ${entry.op}. The host's own saved rule is not changed.`,
+    label: { confirm: "Remove", cancel: "Cancel" },
+  })
+  if (!confirmed) return false
+  const removed = await state.approvals.remove({
+    scope: entry.scope,
+    ownerID: entry.ownerID,
+    entryID: entry.id,
+  })
+  if (removed) {
+    await state.refreshApprovals()
+    ctx.ui.toast.show({ message: "Approval removed", variant: "success" })
+  }
+  return removed
+}
+
+async function showEntries(
+  ctx: Context,
+  state: SettingsDialogState,
+  owner: ApprovalOwnerSummary,
+  initial: ApprovalEntryView[],
+  initialNext: number | undefined,
+): Promise<void> {
+  let list = [...initial]
+  let next = initialNext
+  let offset = list.length
+  for (;;) {
+    const choice = await ctx.ui.dialog.select<number | "more" | "removeAll" | "done">({
+      title: `${owner.scope === "project" ? "Project" : "Session"} approvals · ${ownerTitle(owner)}`,
+      placeholder: "Filter approvals",
+      options: [
+        ...list.map((entry, index) => ({
+          title: entry.op,
+          value: index,
+          description: `${entryDescription(entry)} · ${activeLabel(entry, state.settings().alwaysScope)}`,
+          category: "Approvals",
+        })),
+        ...(next === undefined
+          ? []
+          : [{ title: "Show more", value: "more" as const, category: "Actions" }]),
+        {
+          title: owner.scope === "project" ? "Remove all in this project" : "Remove all in this session",
+          value: "removeAll" as const,
+          category: "Actions",
+        },
+        { title: "Back", value: "done" as const, category: "Actions" },
+      ],
+    })
+    if (choice === undefined || choice === "done") return
+    if (choice === "more" && next !== undefined) {
+      const page = await state.approvals.entries({
+        scope: owner.scope,
+        ownerID: owner.ownerID,
+        offset,
+        limit: 100,
+      })
+      list = [...list, ...page.entries]
+      next = page.next
+      offset += page.entries.length
+      continue
+    }
+    if (choice === "removeAll") {
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: owner.scope === "project" ? "Remove all approvals in this project?" : "Remove all approvals in this session?",
+        message:
+          owner.scope === "project"
+            ? "This removes the project's approvals and every session approval in the project. The host's own saved rules are not changed."
+            : "This removes every approval owned by this session. The host's own saved rules are not changed.",
+        label: { confirm: "Remove all", cancel: "Cancel" },
+      })
+      if (!confirmed) continue
+      if (owner.scope === "project") await state.approvals.removeProject(owner.projectID)
+      else await state.approvals.removeOwner({ scope: owner.scope, ownerID: owner.ownerID })
+      await state.refreshApprovals()
+      ctx.ui.toast.show({ message: "Approvals removed", variant: "success" })
+      return
+    }
+    if (typeof choice === "number") {
+      const entry = list[choice]
+      if (entry === undefined) continue
+      if (await showEntry(ctx, state, entry)) {
+        const page = await state.approvals.entries({
+          scope: owner.scope,
+          ownerID: owner.ownerID,
+          offset: 0,
+          limit: 100,
+        })
+        list = page.entries
+        next = page.next
+        offset = list.length
+      }
+    }
+  }
+}
+
+async function showOwner(
+  ctx: Context,
+  state: SettingsDialogState,
+  owner: ApprovalOwnerSummary,
+): Promise<void> {
+  if (owner.scope === "session") {
+    const page = await state.approvals.entries({
+      scope: "session",
+      ownerID: owner.ownerID,
+      offset: 0,
+      limit: 100,
+    })
+    await showEntries(ctx, state, owner, page.entries, page.next)
+    return
+  }
+
+  for (;;) {
+    const page = await state.approvals.entries({
+      scope: "project",
+      ownerID: owner.ownerID,
+      offset: 0,
+      limit: 100,
+    })
+    const sessions = await state.approvals.owners({
+      scope: "session",
+      projectID: owner.projectID,
+      sort: "lastUsed",
+      offset: 0,
+      limit: 100,
+    })
+    const choice = await ctx.ui.dialog.select<"entries" | "sessions" | "removeAll" | "done">({
+      title: `Project · ${ownerTitle(owner)}`,
+      options: [
+        {
+          title: `Project operations (${page.owner?.count ?? page.entries.length})`,
+          value: "entries",
+          description: "Approvals that apply to every session in this project.",
+          category: "Browse",
+        },
+        {
+          title: `Sessions (${sessions.owners.length})`,
+          value: "sessions",
+          description: "Approvals owned by one session and its subagents.",
+          category: "Browse",
+        },
+        {
+          title: "Remove all in this project",
+          value: "removeAll",
+          description: "Project and session approvals",
+          category: "Actions",
+        },
+        { title: "Back", value: "done", category: "Actions" },
+      ],
+    })
+    if (choice === undefined || choice === "done") return
+    if (choice === "entries") {
+      await showEntries(ctx, state, owner, page.entries, page.next)
+      continue
+    }
+    if (choice === "sessions") {
+      if (sessions.owners.length === 0) {
+        await ctx.ui.dialog.alert({
+          title: "No session approvals",
+          message: "This project has no session-scoped approvals.",
+        })
+        continue
+      }
+      const index = await ctx.ui.dialog.select<number | "back">({
+        title: `Session approvals · ${ownerTitle(owner)}`,
+        placeholder: "Filter sessions",
+        options: [
+          ...sessions.owners.map((session, itemIndex) => ({
+            title: ownerTitle(session),
+            value: itemIndex,
+            description: `${ownerSubtitle(session)} · ${session.count} operation${session.count === 1 ? "" : "s"}`,
+            category: "Sessions",
+          })),
+          { title: "Back", value: "back" as const, category: "Actions" },
+        ],
+      })
+      if (typeof index === "number") {
+        const session = sessions.owners[index]
+        if (session !== undefined) await showOwner(ctx, state, session)
+      }
+      continue
+    }
+    if (choice === "removeAll") {
+      const confirmed = await ctx.ui.dialog.confirm({
+        title: "Remove all approvals in this project?",
+        message:
+          "This removes the project's approvals and every session approval in the project. The host's own saved rules are not changed.",
+        label: { confirm: "Remove all", cancel: "Cancel" },
+      })
+      if (!confirmed) continue
+      await state.approvals.removeProject(owner.projectID)
+      await state.refreshApprovals()
+      ctx.ui.toast.show({ message: "Approvals removed", variant: "success" })
+      return
+    }
+  }
+}
+
+async function showOwners(
+  ctx: Context,
+  state: SettingsDialogState,
+  scope: "project" | "session",
+): Promise<void> {
+  let owners: ApprovalOwnerSummary[] = []
+  let offset = 0
+  let next: number | undefined
+  for (;;) {
+    const page = await state.approvals.owners({
+      scope,
+      sort: "lastUsed",
+      offset,
+      limit: 100,
+    })
+    owners = offset === 0 ? page.owners : [...owners, ...page.owners]
+    next = page.next
+    if (owners.length === 0) {
+      await ctx.ui.dialog.alert({
+        title: scope === "project" ? "No project approvals" : "No session approvals",
+        message:
+          scope === "project"
+            ? "Session-scoped approvals are listed under Sessions. Choose Allow always in a Branch Guard permission prompt to create one."
+            : "Choose Allow always in a Branch Guard permission prompt to create one.",
+      })
+      return
+    }
+    const choice = await ctx.ui.dialog.select<number | "more" | "done">({
+      title: scope === "project" ? "Projects with approvals" : "Sessions with approvals",
+      placeholder: "Filter owners",
+      options: [
+        ...owners.map((owner, index) => ({
+          title: ownerTitle(owner),
+          value: index,
+          description: `${ownerSubtitle(owner)} · ${owner.count} operation${owner.count === 1 ? "" : "s"} · ${owner.lastUsedAt === undefined ? "never used" : `last used ${formatWhen(owner.lastUsedAt)}`} · ${activeLabel(owner, state.settings().alwaysScope)}`,
+          category: scope === "project" ? "Projects" : basename(owner.directory) || "Projects",
+        })),
+        ...(next === undefined
+          ? []
+          : [{ title: "Show more", value: "more" as const, category: "Actions" }]),
+        { title: "Back", value: "done" as const, category: "Actions" },
+      ],
+    })
+    if (choice === undefined || choice === "done") return
+    if (choice === "more" && next !== undefined) {
+      offset = next
+      continue
+    }
+    if (typeof choice === "number") {
+      const owner = owners[choice]
+      if (owner !== undefined) await showOwner(ctx, state, owner)
+      owners = []
+      offset = 0
+      next = undefined
+    }
+  }
+}
+
+async function showSearch(ctx: Context, state: SettingsDialogState): Promise<void> {
+  const value = await ctx.ui.dialog.prompt({
+    title: "Search all approvals",
+    description: "Match an operation, a project path or a session title. The search covers every project.",
+  })
+  if (value === undefined) return
+  const query = value.trim()
+  if (query === "") return
+  const page = await state.approvals.search({ query, offset: 0, limit: 100 })
+  if (page.entries.length === 0) {
+    await ctx.ui.dialog.alert({
+      title: "No matches",
+      message: `No approvals match ${query}.`,
+    })
+    return
+  }
+  const choice = await ctx.ui.dialog.select<number | "done">({
+    title: `Search · ${query}`,
+    placeholder: "Filter results",
+    options: [
+      ...page.entries.map((entry, index) => ({
+        title: entry.op,
+        value: index,
+        description: `${ownerTitle(entry)} · ${ownerSubtitle(entry)} · ${entryDescription(entry)} · ${activeLabel(entry, state.settings().alwaysScope)}`,
+        category: "Matches",
+      })),
+      { title: "Back", value: "done" as const, category: "Actions" },
+    ],
+  })
+  if (typeof choice !== "number") return
+  const entry = page.entries[choice]
+  if (entry !== undefined) await showEntry(ctx, state, entry)
+}
+
+async function purgeApprovals(ctx: Context, state: SettingsDialogState): Promise<void> {
+  const stats = await state.approvals.stats()
+  const confirmed = await ctx.ui.dialog.confirm({
+    title: `Purge all ${stats.entries} approvals?`,
+    message: `Across ${stats.projects} projects and ${stats.sessions} sessions. Branch Guard will ask again for these operations. The host's own saved rules are not changed. This cannot be undone.`,
+    label: { confirm: "Purge all", cancel: "Cancel" },
+  })
+  if (!confirmed) return
+  const removed = await state.approvals.purge()
+  await state.refreshApprovals()
+  ctx.ui.toast.show({ message: `Purged ${removed} approval owner${removed === 1 ? "" : "s"}`, variant: "success" })
+}
+
+async function showApprovals(ctx: Context, state: SettingsDialogState): Promise<void> {
+  for (;;) {
+    try {
+      const stats = await state.approvals.stats()
+      const choice = await ctx.ui.dialog.select<"projects" | "sessions" | "search" | "purge" | "done">({
+        title: "Stored approvals",
+        options: [
+          {
+            title: "Projects",
+            value: "projects",
+            description: `${stats.projectOwners} with approvals`,
+            category: "Browse",
+          },
+          {
+            title: "Sessions",
+            value: "sessions",
+            description: `${stats.sessions} with approvals`,
+            category: "Browse",
+          },
+          { title: "Search all approvals", value: "search", category: "Actions" },
+          {
+            title: "Purge all approvals",
+            value: "purge",
+            description: `${stats.entries} approvals across ${stats.projects} projects`,
+            category: "Actions",
+          },
+          { title: "Back", value: "done", category: "Actions" },
+        ],
+      })
+      if (choice === undefined || choice === "done") return
+      if (choice === "projects") await showOwners(ctx, state, "project")
+      else if (choice === "sessions") await showOwners(ctx, state, "session")
+      else if (choice === "search") await showSearch(ctx, state)
+      else if (choice === "purge") await purgeApprovals(ctx, state)
+      await state.refreshApprovals()
+    } catch (error) {
+      await ctx.ui.dialog.alert({ title: "Approvals unavailable", message: approvalMessage(error) })
+      return
+    }
+  }
 }
 
 /**
@@ -465,6 +861,7 @@ export async function openBranchGuardSettings(
   ctx: Context,
   state: SettingsDialogState,
 ): Promise<void> {
+  await state.refreshApprovals()
   for (;;) {
     const current = state.settings()
     if (!current.enabled) {
@@ -522,6 +919,18 @@ export async function openBranchGuardSettings(
           category: "Policy",
         },
         {
+          title: "Always scope",
+          value: "alwaysScope",
+          description: ALWAYS_SCOPE_LABEL[current.alwaysScope],
+          category: "Approvals",
+        },
+        {
+          title: "Stored approvals",
+          value: "approvals",
+          description: approvalsSummary(state.approvalsStats(), current.alwaysScope),
+          category: "Approvals",
+        },
+        {
           title: "Debug logging",
           value: "debug",
           description: current.debug ? "on" : "off",
@@ -573,6 +982,15 @@ export async function openBranchGuardSettings(
     }
     if (choice === "repos") {
       await editRules(ctx, state, "repos")
+      continue
+    }
+    if (choice === "alwaysScope") {
+      await editAlwaysScope(ctx, state)
+      continue
+    }
+    if (choice === "approvals") {
+      await showApprovals(ctx, state)
+      await state.refreshApprovals()
       continue
     }
     if (choice === "debug") {

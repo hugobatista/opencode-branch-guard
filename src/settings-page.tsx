@@ -1,11 +1,15 @@
-import { For, Show, createEffect, createSignal, type Accessor } from "solid-js"
+import { For, Show, createEffect, createSignal, onCleanup, onMount, type Accessor } from "solid-js"
 import { usePlugin } from "@opencode/plugin/gui"
+import { createApprovalsClient } from "./approvals-client"
+import { ApprovalsDialog } from "./approvals-dialog"
+import type { ApprovalStats } from "./approvals"
+import { alwaysScopeDescription, approvalCounts, formatWhen } from "./approval-format"
 import { createDebugClient, type DebugInfo } from "./debug-client"
 import { DebugSection } from "./debug-section"
 import { PolicyEditor } from "./policy-editor"
 import { PreviewSection } from "./preview-section"
 import { RuleEditor } from "./rule-editor"
-import { policySummary, ruleLabel, ruleSummary, type PluginSettings, type Policy, type Rule } from "./settings"
+import { policySummary, ruleLabel, ruleSummary, type AlwaysScope, type PluginSettings, type Policy, type Rule } from "./settings"
 import { PLUGIN_VERSION } from "./version"
 
 export type BranchGuardSettingsPageProps = {
@@ -22,6 +26,7 @@ type DraftSettings = {
   branches: Rule[]
   repos: Rule[]
   debug: boolean
+  alwaysScope: AlwaysScope
 }
 
 function cloneSettings(settings: PluginSettings): DraftSettings {
@@ -41,13 +46,30 @@ export function BranchGuardSettingsPage(props: BranchGuardSettingsPageProps) {
   const plugin = usePlugin()
   const ui = plugin.ui
   const debug = createDebugClient(() => plugin.client)
+  const approvals = createApprovalsClient(() => plugin.client)
   const [draft, setDraft] = createSignal<DraftSettings>(cloneSettings(props.settings()))
   const [dirty, setDirty] = createSignal(false)
   const [debugInfo, setDebugInfo] = createSignal<DebugInfo>()
+  const [approvalStats, setApprovalStats] = createSignal<ApprovalStats>()
+  const [approvalError, setApprovalError] = createSignal<string>()
 
   const currentDirectory = () => plugin.sessions.current()?.directory
 
   void debug.info().then(setDebugInfo)
+
+  async function refreshApprovals() {
+    try {
+      setApprovalStats(await approvals.stats())
+      setApprovalError(undefined)
+    } catch (cause) {
+      setApprovalError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
+  onMount(() => {
+    void refreshApprovals()
+  })
+  onCleanup(approvals.subscribe(() => void refreshApprovals()))
 
   // Follow the server while the page has no unsaved edits. A save elsewhere
   // then replaces the draft; an edit in this window is never clobbered.
@@ -146,14 +168,45 @@ export function BranchGuardSettingsPage(props: BranchGuardSettingsPageProps) {
       ...draft(),
       enabled: props.settings().enabled,
       debug: props.settings().debug,
+      alwaysScope: props.settings().alwaysScope,
     })
     if (saved) setDirty(false)
+  }
+
+  function openApprovals() {
+    plugin.dialogs.open((dialog) => (
+      <ApprovalsDialog
+        scope={props.settings().alwaysScope}
+        close={dialog.close}
+        onChanged={() => void refreshApprovals()}
+      />
+    ))
+  }
+
+  async function purgeApprovals() {
+    const total = approvalStats()?.entries ?? 0
+    const confirmed = await plugin.dialogs.confirm({
+      title: `Purge all ${total} approvals?`,
+      description:
+        "This removes Branch Guard's approval mirror across every project and session. The host's own saved rules are not changed. This cannot be undone.",
+      confirm: "Purge all",
+      danger: true,
+    })
+    if (!confirmed) return
+    try {
+      await approvals.purge()
+      await refreshApprovals()
+      plugin.toast.show({ title: "Branch Guard", description: "All approvals purged.", variant: "success" })
+    } catch (cause) {
+      setApprovalError(cause instanceof Error ? cause.message : String(cause))
+    }
   }
 
   async function reset() {
     const confirmed = await plugin.dialogs.confirm({
       title: "Reset Branch Guard settings?",
-      description: "The stored policy is removed. Every git mutation is denied until you configure a new policy.",
+      description:
+        "The stored policy is removed. Every git mutation is denied until you configure a new policy. Stored approvals are kept.",
       confirm: "Reset",
       danger: true,
     })
@@ -228,6 +281,57 @@ export function BranchGuardSettingsPage(props: BranchGuardSettingsPageProps) {
           onRemove={(index) => removeRule("repos", index)}
           onAdd={() => openRuleEditor("repos")}
         />
+
+        <ui.SettingsSection title="Approvals">
+          <ui.SettingsRow
+            id="branch-guard-always-scope"
+            title="Always scope"
+            description={alwaysScopeDescription(props.settings().alwaysScope)}
+          >
+            <ui.Select
+              label="Always scope"
+              value={props.settings().alwaysScope}
+              onChange={(value: AlwaysScope) => {
+                void props.save({ ...props.settings(), alwaysScope: value })
+              }}
+              options={[
+                { value: "none", label: "Ignore in Branch Guard" },
+                { value: "project", label: "Apply to this project" },
+                { value: "session", label: "Apply to this session" },
+              ]}
+            />
+          </ui.SettingsRow>
+          <ui.SettingsRow
+            id="branch-guard-approvals"
+            title="Stored approvals"
+            description={
+              <div>
+                <div>
+                  {approvalCounts(approvalStats())}
+                  {props.settings().alwaysScope === "none" ? " · not in use" : ""}
+                </div>
+                <Show when={approvalStats()?.lastUsedAt !== undefined}>
+                  <div>{`Last used ${formatWhen(approvalStats()!.lastUsedAt)}`}</div>
+                </Show>
+                <Show when={approvalError()}>{(value) => <div>{value()}</div>}</Show>
+              </div>
+            }
+          >
+            <div style={{ display: "flex", gap: "6px", "align-items": "center" }}>
+              <ui.Button size="small" variant="ghost" onClick={openApprovals}>
+                Manage…
+              </ui.Button>
+              <ui.Button
+                size="small"
+                variant="danger"
+                disabled={(approvalStats()?.entries ?? 0) === 0}
+                onClick={() => void purgeApprovals()}
+              >
+                Purge all…
+              </ui.Button>
+            </div>
+          </ui.SettingsRow>
+        </ui.SettingsSection>
 
         <PreviewSection settings={draft} currentDirectory={currentDirectory} />
 

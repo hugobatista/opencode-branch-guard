@@ -51,6 +51,7 @@ describe("sanitizeSettings", () => {
       branches: [],
       repos: [],
       debug: false,
+      alwaysScope: "project",
     })
   })
 
@@ -134,6 +135,14 @@ describe("sanitizeSettings", () => {
     expect(sanitizeSettings({ enabled: false }).enabled).toBe(false)
     expect(sanitizeSettings({ enabled: "no" }).enabled).toBe(true)
   })
+
+  test("accepts the three always scopes and defaults to project", () => {
+    expect(sanitizeSettings({ alwaysScope: "none" }).alwaysScope).toBe("none")
+    expect(sanitizeSettings({ alwaysScope: "session" }).alwaysScope).toBe("session")
+    expect(sanitizeSettings({ alwaysScope: "project" }).alwaysScope).toBe("project")
+    expect(sanitizeSettings({ alwaysScope: "sometimes" }).alwaysScope).toBe("project")
+    expect(sanitizeSettings({}).alwaysScope).toBe("project")
+  })
 })
 
 test("setDefaultSetting moves an operation between lists", () => {
@@ -188,6 +197,7 @@ test("settingsFromEnvelope reads the envelope", () => {
     branches: [],
     repos: [],
     debug: false,
+    alwaysScope: "project",
   })
   expect(settingsFromEnvelope(undefined)).toEqual(DEFAULT_SETTINGS)
 })
@@ -231,6 +241,7 @@ describe("fromLegacyOptions", () => {
       ],
       repos: [{ matches: ["/repo"], overrides: fullOverrides({ allow: ["push"] }) }],
       debug: false,
+      alwaysScope: "project",
     })
   })
 
@@ -241,6 +252,7 @@ describe("fromLegacyOptions", () => {
       branches: [{ matches: ["main"], overrides: { push: "ask" } }],
       repos: [],
       debug: false,
+      alwaysScope: "project",
     }
     expect(fromLegacyOptions(settings)).toEqual(settings)
   })

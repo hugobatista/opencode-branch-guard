@@ -18,7 +18,8 @@
     "src/rpc.ts",
     "src/settings.ts",
     "src/settings-client.ts",
-    "src/version.ts"
+    "src/version.ts",
+    "src/approvals-dialog.tsx"
   ],
   "exclude": []
 }

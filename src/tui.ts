@@ -1,5 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { Context } from "@opencode/plugin/tui/context"
+import { createApprovalsClient } from "./approvals-client"
+import type { ApprovalStats } from "./approvals"
 import { createDebugClient, type DebugInfo } from "./debug-client"
 import { createSettingsSync } from "./settings-client"
 import { sanitizeSettings, type PluginSettings } from "./settings"
@@ -33,6 +35,19 @@ export default Plugin.define({
       debugInfo = info
     })
 
+    const approvals = createApprovalsClient(() => ctx.client)
+    let approvalsStats: ApprovalStats | undefined
+    async function refreshApprovals(): Promise<void> {
+      try {
+        approvalsStats = await approvals.stats()
+      } catch {
+        approvalsStats = undefined
+      }
+    }
+    const stopApprovals = approvals.subscribe(() => {
+      void refreshApprovals()
+    })
+
     const state: SettingsDialogState = {
       settings: () => settings,
       save: async (next) => {
@@ -43,6 +58,9 @@ export default Plugin.define({
       },
       debugInfo: () => debugInfo,
       clearDebug: () => debug.clear(),
+      approvals,
+      approvalsStats: () => approvalsStats,
+      refreshApprovals,
     }
 
     // `mode: "global"` is required for palette and slash commands.
@@ -65,6 +83,9 @@ export default Plugin.define({
       ],
     }))
 
-    return () => sync.stop()
+    return () => {
+      stopApprovals()
+      sync.stop()
+    }
   },
 })

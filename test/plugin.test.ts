@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import plugin from "../src/index"
+import plugin, { BRANCH_GUARD_MARKER } from "../src/index"
 import {
   OPS,
   type BranchPolicy,
@@ -13,6 +13,7 @@ import {
   type GitOp,
 } from "../src/core"
 import { MIGRATION_KEY, MIGRATION_MARKER, SETTINGS_KEY, sanitizeSettings, type PluginSettings } from "../src/settings"
+import { ownerKey } from "../src/approvals"
 
 type Evaluation = {
   action: string
@@ -22,13 +23,38 @@ type Evaluation = {
   message?: string
 }
 
-type RpcHandlers = {
+type SettingsHandlers = {
   get: () => Promise<{ settings: PluginSettings }>
   set: (input: { settings: PluginSettings }) => Promise<{ settings: PluginSettings }>
   reset: () => Promise<{ settings: PluginSettings }>
 }
 
+type ApprovalsHandlers = {
+  stats: () => Promise<unknown>
+  owners: (input?: unknown) => Promise<unknown>
+  entries: (input?: unknown) => Promise<unknown>
+  search: (input?: unknown) => Promise<unknown>
+  remove: (input?: unknown) => Promise<unknown>
+  removeOwner: (input?: unknown) => Promise<unknown>
+  removeProject: (input?: unknown) => Promise<unknown>
+  purge: (input?: unknown) => Promise<unknown>
+}
+
+type SessionRecord = {
+  id: string
+  parentID?: string
+  projectID: string
+  title?: string
+  location: { directory: string }
+}
+
+type TestEvent = {
+  type: string
+  data: Record<string, unknown>
+}
+
 const SESSION = "ses_test"
+const PROJECT = "project_test"
 
 function makeRepo(branch: string): string {
   const directory = mkdtempSync(join(tmpdir(), "branch-guard-test-"))
@@ -91,20 +117,29 @@ async function createHarness(
   storage?: Map<string, unknown>,
 ) {
   const evaluations: Array<(event: Evaluation) => Promise<void> | void> = []
-  const fallback = { location: { directory } }
   const stored = storage ?? new Map<string, unknown>()
   if (settings !== undefined) stored.set(SETTINGS_KEY, settings)
   const events: Array<{ name: string; data: unknown }> = []
   const registrations = new Map<string, unknown>()
-  const settingsHandlers = (): RpcHandlers => registrations.get("branch-guard.settings") as RpcHandlers
+  const settingsHandlers = (): SettingsHandlers => registrations.get("branch-guard.settings") as SettingsHandlers
+  const approvalsHandlers = (): ApprovalsHandlers => registrations.get("branch-guard.approvals") as ApprovalsHandlers
   let storageReads = 0
   let sessionReads = 0
   let storageFailures = 0
   let sessionFailures = 0
 
+  const sessions = new Map<string, SessionRecord>()
+  sessions.set(SESSION, {
+    id: SESSION,
+    projectID: PROJECT,
+    title: "Test session",
+    location: { directory },
+  })
+  const subscribers = new Set<(event: TestEvent) => void>()
+
   const ctx = {
     options,
-    location: { directory },
+    location: { directory, project: { id: PROJECT, directory } },
     storage: {
       get: async (key: string) => {
         storageReads += 1
@@ -120,15 +155,31 @@ async function createHarness(
       remove: async (key: string) => {
         stored.delete(key)
       },
+      scan: async (input: { prefix: string; after?: string; limit?: number }) => {
+        const keys = [...stored.keys()].filter((key) => key.startsWith(input.prefix)).sort()
+        const start = input.after === undefined ? 0 : keys.indexOf(input.after) + 1
+        const page = keys.slice(start, start + (input.limit ?? 100))
+        const last = page[page.length - 1]
+        return {
+          entries: page.map((key) => ({ key, value: stored.get(key) })),
+          ...(start + page.length < keys.length && last !== undefined ? { next: last } : {}),
+        }
+      },
     },
     session: {
-      get: async () => {
+      get: async ({ sessionID }: { sessionID: string }) => {
         sessionReads += 1
         if (sessionFailures > 0) {
           sessionFailures -= 1
           throw new Error("session unavailable")
         }
-        return fallback
+        return (
+          sessions.get(sessionID) ?? {
+            id: sessionID,
+            projectID: PROJECT,
+            location: { directory },
+          }
+        )
       },
     },
     permission: {
@@ -138,13 +189,43 @@ async function createHarness(
       },
     },
     rpc: {
-      register: async (definition: { id: string }, value: RpcHandlers) => {
+      register: async (definition: { id: string }, value: unknown) => {
         registrations.set(definition.id, value)
         return {
           events: {
             emit: async (name: string, data: unknown) => {
               events.push({ name, data })
             },
+          },
+        }
+      },
+    },
+    event: {
+      subscribe: () => {
+        const queue: TestEvent[] = []
+        let wake: (() => void) | undefined
+        const push = (event: TestEvent) => {
+          queue.push(event)
+          wake?.()
+          wake = undefined
+        }
+        subscribers.add(push)
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              async next(): Promise<IteratorResult<TestEvent>> {
+                while (queue.length === 0) {
+                  await new Promise<void>((resolve) => {
+                    wake = resolve
+                  })
+                }
+                return { value: queue.shift()!, done: false }
+              },
+              async return(): Promise<IteratorResult<TestEvent>> {
+                subscribers.delete(push)
+                return { value: undefined, done: true }
+              },
+            }
           },
         }
       },
@@ -162,14 +243,27 @@ async function createHarness(
       action: string,
       resources: string[],
       initial: Evaluation["effect"] = "allow",
+      sessionID = SESSION,
     ): Promise<Evaluation> {
-      const event: Evaluation = { action, sessionID: SESSION, resources, effect: initial }
+      const event: Evaluation = { action, sessionID, resources, effect: initial }
       for (const callback of evaluations) await callback(event)
       return event
+    },
+    async emit(event: TestEvent): Promise<void> {
+      for (let attempt = 0; attempt < 50 && subscribers.size === 0; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+      for (const push of subscribers) push(event)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    },
+    addSession(session: SessionRecord): void {
+      sessions.set(session.id, session)
     },
     get: () => settingsHandlers().get(),
     set: (settings: PluginSettings) => settingsHandlers().set({ settings }),
     reset: () => settingsHandlers().reset(),
+    approvals: () => approvalsHandlers(),
     stored: () => stored.get(SETTINGS_KEY),
     storage: stored,
     events,
@@ -505,4 +599,258 @@ describe("branch-guard plugin", () => {
     const fallback = await harness.evaluate("shell", ["git commit -m x"])
     expect(fallback.effect).toBe("allow")
   })
+
+  function askConfig(): Config {
+    return {
+      default: { allow: ["add", "commit"] },
+      branches: [ruleOf(["main"], { allow: ["add"], ask: ["commit"] })],
+    }
+  }
+
+  async function recordAlways(
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    input: {
+      id: string
+      sessionID?: string
+      resources?: string[]
+      save?: string[]
+      message?: string
+    },
+  ): Promise<void> {
+    const sessionID = input.sessionID ?? SESSION
+    const message =
+      input.message ??
+      `${BRANCH_GUARD_MARKER}git commit requires approval by config (Allow always applies to this project.)`
+    await harness.emit({
+      type: "permission.asked",
+      data: {
+        id: input.id,
+        sessionID,
+        action: "shell",
+        resources: input.resources ?? ["git commit -m x"],
+        save: input.save ?? ["git commit *"],
+        message,
+      },
+    })
+    await harness.emit({
+      type: "permission.replied",
+      data: { sessionID, requestID: input.id, reply: "always" },
+    })
+  }
+
+  test("a project always approval stops the plugin from asking again", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)
+    const ask = await harness.evaluate("shell", ["git commit -m x"])
+    expect(ask.effect).toBe("ask")
+    expect(ask.message?.startsWith(BRANCH_GUARD_MARKER)).toBe(true)
+
+    await recordAlways(harness, { id: "per_project" })
+    expect(harness.storage.has(ownerKey("project", PROJECT))).toBe(true)
+
+    const allowed = await harness.evaluate("shell", ["git commit -m x"])
+    expect(allowed.effect).toBe("allow")
+    expect(allowed.message).toBeUndefined()
+  })
+
+  test("an approved operation covers a command with different arguments", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)
+    await recordAlways(harness, { id: "per_other_args", resources: ["git commit -m x"] })
+    const event = await harness.evaluate("shell", ["git commit -m y"])
+    expect(event.effect).toBe("allow")
+  })
+
+  test("the host’s broad shell patterns are ignored by the mirror", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)
+    await recordAlways(harness, {
+      id: "per_broad_save",
+      resources: ["git commit -m x"],
+      save: ["[ *", "echo *", "git -C *"],
+    })
+    type EntryPage = { entries: Array<{ op: string }> }
+    const entries = (await harness.approvals().entries({
+      scope: "project",
+      ownerID: PROJECT,
+      offset: 0,
+      limit: 20,
+    })) as EntryPage
+    expect(entries.entries.map((entry) => entry.op)).toEqual(["commit"])
+  })
+
+  test("a compound command still asks when one git resource is not covered", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)
+    await recordAlways(harness, { id: "per_compound" })
+    const event = await harness.evaluate("shell", ["git add .", "git commit -m x"])
+    expect(event.effect).toBe("ask")
+  })
+
+  test("a session always approval belongs to the root session and covers subagents", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "session" }, MAIN_REPO)
+    harness.addSession({
+      id: "ses_child",
+      parentID: SESSION,
+      projectID: PROJECT,
+      title: "Child session",
+      location: { directory: MAIN_REPO },
+    })
+    await recordAlways(harness, { id: "per_session" })
+    expect(harness.storage.has(ownerKey("session", SESSION))).toBe(true)
+
+    const child = await harness.evaluate("shell", ["git commit -m x"], "allow", "ses_child")
+    expect(child.effect).toBe("allow")
+
+    harness.addSession({
+      id: "ses_late_child",
+      parentID: SESSION,
+      projectID: PROJECT,
+      location: { directory: MAIN_REPO },
+    })
+    const late = await harness.evaluate("shell", ["git commit -m x"], "allow", "ses_late_child")
+    expect(late.effect).toBe("allow")
+  })
+
+  test("project approvals are not used while the scope is session", async () => {
+    const settings = { ...settingsOf(askConfig()), alwaysScope: "project" as const }
+    const harness = await createHarness(settings, MAIN_REPO)
+    await recordAlways(harness, { id: "per_switch" })
+    expect(harness.storage.has(ownerKey("project", PROJECT))).toBe(true)
+
+    await harness.set({ ...settings, alwaysScope: "session" })
+    const event = await harness.evaluate("shell", ["git commit -m x"])
+    expect(event.effect).toBe("ask")
+  })
+
+  test("the ignore scope records nothing and keeps asking", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "none" }, MAIN_REPO)
+    const ask = await harness.evaluate("shell", ["git commit -m x"])
+    expect(ask.effect).toBe("ask")
+    expect(ask.message).toContain("ignores Allow always")
+
+    await recordAlways(harness, { id: "per_none" })
+    expect(harness.storage.has(ownerKey("project", PROJECT))).toBe(false)
+    const again = await harness.evaluate("shell", ["git commit -m x"])
+    expect(again.effect).toBe("ask")
+  })
+
+  test("a core ask is never downgraded or marked as a Branch Guard ask", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)
+    await recordAlways(harness, { id: "per_core" })
+    const event = await harness.evaluate("shell", ["git commit -m x"], "ask")
+    expect(event.effect).toBe("ask")
+    expect(event.message?.startsWith(BRANCH_GUARD_MARKER)).not.toBe(true)
+  })
+
+  test("a deny is never overridden by an approval", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)
+    await recordAlways(harness, {
+      id: "per_deny",
+      resources: ["git push"],
+      save: ["git push *"],
+    })
+    const event = await harness.evaluate("shell", ["git push"])
+    expect(event.effect).toBe("deny")
+  })
+
+  test("once and reject replies do not record an approval", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)
+    const ask = await harness.evaluate("shell", ["git commit -m x"])
+    await harness.emit({
+      type: "permission.asked",
+      data: {
+        id: "per_once",
+        sessionID: SESSION,
+        action: "shell",
+        resources: ["git commit -m x"],
+        save: ["git commit *"],
+        message: ask.message,
+      },
+    })
+    await harness.emit({
+      type: "permission.replied",
+      data: { sessionID: SESSION, requestID: "per_once", reply: "once" },
+    })
+    expect(harness.storage.has(ownerKey("project", PROJECT))).toBe(false)
+  })
+
+  test("an ask without the Branch Guard marker is ignored", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)
+    await recordAlways(harness, {
+      id: "per_foreign",
+      message: "git commit requires approval by config",
+    })
+    expect(harness.storage.has(ownerKey("project", PROJECT))).toBe(false)
+  })
+
+  test("deleting the root session removes its approvals", async () => {
+    const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "session" }, MAIN_REPO)
+    await recordAlways(harness, { id: "per_delete" })
+    expect(harness.storage.has(ownerKey("session", SESSION))).toBe(true)
+
+    await harness.emit({ type: "session.deleted", data: { sessionID: SESSION } })
+    expect(harness.storage.has(ownerKey("session", SESSION))).toBe(false)
+  })
+
+  test("the approval RPC lists owners, entries and stats, and removes entries", async () => {
+    const settings = { ...settingsOf(askConfig()), alwaysScope: "project" as const }
+    const harness = await createHarness(settings, MAIN_REPO)
+    await recordAlways(harness, { id: "per_list_project" })
+
+    await harness.set({ ...settings, alwaysScope: "session" })
+    await recordAlways(harness, { id: "per_list_session" })
+    await harness.set(settings)
+
+    type OwnerPage = {
+      owners: Array<{
+        scope: string
+        ownerID: string
+        projectID: string
+        count: number
+        active: boolean
+      }>
+    }
+    type EntryPage = {
+      owner?: { scope: string; ownerID: string; count: number }
+      entries: Array<{ id: string; op: string; uses: number }>
+    }
+    type StatsPage = { entries: number; projects: number; sessions: number }
+    type RemovedPage = { removed: boolean }
+    type PurgedPage = { removed: number }
+
+    const stats = (await harness.approvals().stats()) as StatsPage
+    expect(stats).toEqual(expect.objectContaining({ entries: 2, projects: 1, sessions: 1 }))
+
+    const owners = (await harness.approvals().owners({ sort: "lastUsed", offset: 0, limit: 20 })) as OwnerPage
+    expect(owners.owners).toHaveLength(2)
+    const project = owners.owners.find((owner) => owner.scope === "project")
+    expect(project?.count).toBe(1)
+    expect(project?.active).toBe(true)
+    const session = owners.owners.find((owner) => owner.scope === "session")
+    expect(session?.active).toBe(false)
+
+    const entries = (await harness.approvals().entries({
+      scope: "project",
+      ownerID: PROJECT,
+      offset: 0,
+      limit: 20,
+    })) as EntryPage
+    expect(entries.entries).toHaveLength(1)
+    expect(entries.entries[0]?.op).toBe("commit")
+
+    const search = (await harness.approvals().search({ query: "commit", offset: 0, limit: 20 })) as {
+      entries: Array<{ op: string }>
+    }
+    expect(search.entries).toHaveLength(2)
+
+    const removed = (await harness.approvals().remove({
+      scope: "project",
+      ownerID: PROJECT,
+      entryID: entries.entries[0]!.id,
+    })) as RemovedPage
+    expect(removed.removed).toBe(true)
+    expect(((await harness.approvals().stats()) as StatsPage).entries).toBe(1)
+
+    const purged = (await harness.approvals().purge({ confirm: true })) as PurgedPage
+    expect(purged.removed).toBe(1)
+    expect(((await harness.approvals().stats()) as StatsPage).entries).toBe(0)
+  })
+
 })
