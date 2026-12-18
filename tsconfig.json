@@ -14,15 +14,6 @@
     "allowImportingTsExtensions": true,
     "types": ["node", "bun"]
   },
-  "include": ["src", "test", "scripts", "vite.config.ts"],
-  "exclude": [
-    "src/gui.tsx",
-    "src/settings-page.tsx",
-    "src/rule-editor.tsx",
-    "src/policy-editor.tsx",
-    "src/preview-section.tsx",
-    "src/operation-picker.tsx",
-    "src/debug-section.tsx",
-    "src/approvals-dialog.tsx"
-  ]
+  "include": ["server", "tui", "gui/lib", "test", "scripts"],
+  "exclude": ["gui/init.tsx"]
 }

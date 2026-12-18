@@ -1,8 +1,10 @@
-// Build the server, RPC and TUI entries with Bun, emit declarations, build the
-// Desktop GUI with Vite, then swap the complete staging directory into `dist`.
+// Build the server, RPC and TUI entries with Bun, emit declarations, then swap
+// the complete staging directory into `dist`. The Desktop GUI is a zero-build
+// Psychoscript folder under gui/ and is not bundled here.
+//
 // The running plugin service watches `dist`; replacing it in place would make
 // it observe missing entrypoints for the whole build.
-import { existsSync, renameSync, rmSync } from "node:fs"
+import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 const root = join(import.meta.dir, "..")
@@ -17,27 +19,36 @@ if (!existsSync(dist) && existsSync(previous)) renameSync(previous, dist)
 
 rmSync(staging, { recursive: true, force: true })
 
-const result = await Bun.build({
-  entrypoints: ["src/index.ts", "src/rpc.ts", "src/tui.ts"],
-  outdir: staging,
-  target: "bun",
-  format: "esm",
-  sourcemap: "external",
-  // Host-provided modules stay external. The Desktop bundle is built by Vite.
-  external: [
-    "@opencode/plugin",
-    "@opencode/plugin/rpc",
-    "@opencode/plugin/tui",
-    "@opencode/plugin/tui/context",
-  ],
-})
+const external = [
+  "@opencode/plugin",
+  "@opencode/plugin/rpc",
+  "@opencode/plugin/tui",
+  "@opencode/plugin/tui/context",
+  "@opencode/theme",
+  "@opentui/core",
+  "@opentui/solid",
+  "solid-js",
+]
 
-for (const log of result.logs) {
-  if (log.level === "error") console.error(log.message)
-}
-if (!result.success) {
-  console.error("bun build failed")
-  process.exit(1)
+// Build each public entry separately so its output keeps the package's
+// existing root names (dist/index.js, dist/rpc.js, dist/tui.js).
+for (const entrypoint of ["server/index.ts", "server/rpc.ts", "tui/tui.ts"]) {
+  const result = await Bun.build({
+    entrypoints: [entrypoint],
+    outdir: staging,
+    target: "bun",
+    format: "esm",
+    sourcemap: "external",
+    // Host-provided modules stay external.
+    external,
+  })
+  for (const log of result.logs) {
+    if (log.level === "error") console.error(log.message)
+  }
+  if (!result.success) {
+    console.error(`bun build failed for ${entrypoint}`)
+    process.exit(1)
+  }
 }
 
 // Run the TypeScript entry directly: `tsc` on PATH depends on node_modules/.bin
@@ -52,19 +63,19 @@ if (declarations.exitCode !== 0) {
   process.exit(1)
 }
 
-// Vite reads vite.config.ts, compiles the Solid JSX and writes the single
-// gui-experimental.cjs bundle into staging. The preset keeps host modules
-// external and does not empty the directory, so the Bun outputs survive.
-const vite = join(root, "node_modules", "vite", "bin", "vite.js")
-const gui = Bun.spawnSync([process.execPath, vite, "build"], {
-  cwd: root,
-  stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, OPENCODE_BRANCH_GUARD_DIST: staging },
-})
-if (gui.exitCode !== 0) {
-  console.error("vite build failed")
-  process.exit(1)
-}
+// `tsconfig.build.json` uses the repository root as rootDir so declarations
+// under server/, tui/ and gui/lib/ keep their relative imports. Keep the
+// public declaration entrypoints at their existing dist/*.d.ts paths with
+// small re-export shims.
+writeFileSync(
+  join(staging, "index.d.ts"),
+  'export * from "./server/index.js"\nexport { default } from "./server/index.js"\n',
+)
+writeFileSync(join(staging, "rpc.d.ts"), 'export * from "./server/rpc.js"\n')
+writeFileSync(
+  join(staging, "tui.d.ts"),
+  'export * from "./tui/tui.js"\nexport { default } from "./tui/tui.js"\n',
+)
 
 // Swap the complete staging directory in one rename. The old tree is moved
 // aside first, then restored if the final rename fails, so a failed build
@@ -80,4 +91,4 @@ try {
 }
 rmSync(previous, { recursive: true, force: true })
 
-console.log("built dist/index.js, dist/rpc.js, dist/tui.js, dist/gui-experimental.cjs and declarations")
+console.log("built dist/index.js, dist/rpc.js, dist/tui.js and declarations; gui/ ships as source")

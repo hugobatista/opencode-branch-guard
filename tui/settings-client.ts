@@ -1,6 +1,6 @@
 import type { OpenCodeClient } from "@opencode/client"
 import { BranchGuardSettingsRpc } from "./rpc"
-import { sanitizeSettings, settingsFromEnvelope, type PluginSettings } from "./settings"
+import { sanitizeSettings, settingsFromEnvelope, type PluginSettings } from "../gui/lib/settings"
 
 /**
  * RPC plumbing shared by the TUI and the Desktop settings page: connect to the

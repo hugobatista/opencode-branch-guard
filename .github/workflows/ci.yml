@@ -6,11 +6,11 @@ on:
     paths:
       - '**.ts'
       - '**.tsx'
+      - 'gui/**'
       - 'tsconfig*.json'
       - 'test/**'
       - 'package.json'
       - 'bun.lock'
-      - 'vite.config.ts'
       - '.github/workflows/**'
   pull_request:
     branches: [master, main]
@@ -26,10 +26,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    name: lint
+  lint-matrix:
+    name: lint (${{ matrix.host }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [minimum, latest]
 
     steps:
       - name: Echo current date and time
@@ -46,7 +50,13 @@ jobs:
         id: host
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/host-bun.sh
+        run: |
+          if [ "${{ matrix.host }}" = "minimum" ]; then
+            bun=$(env -u GITHUB_OUTPUT bash scripts/host-bun.sh | sed -n 's/^bun=//p')
+            printf 'opencode=2.6.0\nbun=%s\n' "$bun" >> "$GITHUB_OUTPUT"
+          else
+            bash scripts/host-bun.sh
+          fi
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -71,15 +81,20 @@ jobs:
         run: bun run typecheck
 
       - name: Actionlint
+        if: matrix.host == 'latest'
         uses: hugobatista/github-actions/actionlint@7dbdaf2e4937bd652bbc5b8d6428c06e20a0e4a9 # v0.2.0
         with:
           # renovate: datasource=github-releases depName=rhysd/actionlint
           actionlint-version: 1.7.12
 
-  test:
-    name: test
+  test-matrix:
+    name: test (${{ matrix.host }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [minimum, latest]
 
     steps:
       - name: Echo current date and time
@@ -96,7 +111,13 @@ jobs:
         id: host
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/host-bun.sh
+        run: |
+          if [ "${{ matrix.host }}" = "minimum" ]; then
+            bun=$(env -u GITHUB_OUTPUT bash scripts/host-bun.sh | sed -n 's/^bun=//p')
+            printf 'opencode=2.6.0\nbun=%s\n' "$bun" >> "$GITHUB_OUTPUT"
+          else
+            bash scripts/host-bun.sh
+          fi
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -133,3 +154,19 @@ jobs:
 
       - name: Check the package tarball
         run: bun run check:tarball
+
+  lint:
+    name: lint
+    needs: lint-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "All lint matrix jobs passed"
+
+  test:
+    name: test
+    needs: test-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "All test matrix jobs passed"

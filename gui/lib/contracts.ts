@@ -1,7 +1,12 @@
-import { Rpc } from "@opencode/plugin/rpc"
+/**
+ * Pure RPC contracts shared by the Desktop GUI, server and TUI.
+ *
+ * This module must stay importable from inside the Psychoscript GUI folder:
+ * no host imports, only plain JSON Schema and contract data. Host-bound
+ * `Rpc.define(...)` bindings live in server/rpc.ts, server/debug-rpc.ts and
+ * tui/rpc.ts.
+ */
 
-// JSON Schema keeps the RPC definition dependency-free and portable. The host
-// validates every call and event; the server also sanitizes before it stores.
 const Policy = {
   type: "object",
   properties: {
@@ -59,22 +64,31 @@ const Envelope = {
 
 const Empty = { type: "object", additionalProperties: false } as const
 
+const Version = {
+  type: "object",
+  properties: { version: { type: "string" } },
+  required: ["version"],
+  additionalProperties: false,
+} as const
+
 /**
  * The shared settings RPC. `get` returns the fail-closed defaults when nothing
- * is stored; `set` replaces the full object; `reset` removes the stored value.
- * `updated` reaches every open TUI and desktop window.
+ * is stored; `set` replaces the full object; `reset` removes the stored value;
+ * `version` returns the installed plugin version. `updated` reaches every open
+ * TUI and desktop window.
  */
-export const BranchGuardSettingsRpc = Rpc.define({
+export const settingsContract = {
   id: "branch-guard.settings",
   methods: {
     get: { input: Empty, output: Envelope },
     set: { input: Envelope, output: Envelope },
     reset: { input: Empty, output: Envelope },
+    version: { input: Empty, output: Version },
   },
   events: {
     updated: { schema: Envelope },
   },
-})
+} as const
 
 const OwnerSummary = {
   type: "object",
@@ -260,7 +274,7 @@ const Purged = {
  * session, so the settings UI never loads every approval at once. `entries`
  * reads one owner, and `search` is the only flat result set.
  */
-export const BranchGuardApprovalsRpc = Rpc.define({
+export const approvalsContract = {
   id: "branch-guard.approvals",
   methods: {
     stats: { input: Empty, output: Stats },
@@ -275,4 +289,39 @@ export const BranchGuardApprovalsRpc = Rpc.define({
   events: {
     updated: { schema: Empty },
   },
-})
+} as const
+
+const DebugWrite = {
+  type: "object",
+  properties: {
+    level: { type: "string", enum: ["debug", "warn", "error"] },
+    message: { type: "string" },
+    details: { type: "string" },
+  },
+  required: ["level", "message"],
+  additionalProperties: false,
+} as const
+
+const InfoOutput = {
+  type: "object",
+  properties: {
+    path: { type: "string" },
+    bytes: { type: "number" },
+  },
+  required: ["path", "bytes"],
+  additionalProperties: false,
+} as const
+
+/**
+ * The shared debug contract: every surface reports lines to the server, which
+ * owns the log file, and the settings page reads its path and clears it.
+ */
+export const debugContract = {
+  id: "branch-guard.debug",
+  methods: {
+    info: { input: Empty, output: InfoOutput },
+    write: { input: DebugWrite, output: Empty },
+    clear: { input: Empty, output: Empty },
+  },
+  events: {},
+} as const

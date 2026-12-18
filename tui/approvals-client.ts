@@ -8,7 +8,7 @@ import type {
   ApprovalRemoveInput,
   ApprovalSearchInput,
   ApprovalStats,
-} from "./approvals"
+} from "../gui/lib/approvals"
 import { BranchGuardApprovalsRpc } from "./rpc"
 
 export type ApprovalOwnersPage = {

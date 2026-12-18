@@ -1,10 +1,10 @@
 import { Plugin } from "@opencode/plugin/tui"
 import type { Context } from "@opencode/plugin/tui/context"
 import { createApprovalsClient } from "./approvals-client"
-import type { ApprovalStats } from "./approvals"
+import type { ApprovalStats } from "../gui/lib/approvals"
 import { createDebugClient, type DebugInfo } from "./debug-client"
 import { createSettingsSync } from "./settings-client"
-import { sanitizeSettings, type PluginSettings } from "./settings"
+import { sanitizeSettings, type PluginSettings } from "../gui/lib/settings"
 import { openBranchGuardSettings, type SettingsDialogState } from "./tui-settings"
 
 export default Plugin.define({

@@ -3,7 +3,7 @@ import { promisify } from "node:util"
 import { Plugin } from "@opencode/plugin"
 import { BranchGuardDebugRpc } from "./debug-rpc"
 import { clearDebug, debugPath, debugSize, writeDebug } from "./debug"
-import { decideAll, gitOps, resolvePolicy } from "./core"
+import { decideAll, gitOps, resolvePolicy } from "../gui/lib/core"
 import { BranchGuardApprovalsRpc, BranchGuardSettingsRpc } from "./rpc"
 import { createApprovalStore } from "./approvals-store"
 import {
@@ -18,14 +18,15 @@ import {
   type ApprovalOwner,
   type ApprovalScope,
   type AlwaysScope,
-} from "./approvals"
+} from "../gui/lib/approvals"
 import {
   sanitizeSettings,
   settingsFromEnvelope,
   toConfig,
   type PluginSettings,
-} from "./settings"
+} from "../gui/lib/settings"
 import { readSettings, resetSettings, saveSettings } from "./settings-store"
+import { PLUGIN_VERSION } from "./version"
 
 const execFileAsync = promisify(execFile)
 
@@ -50,6 +51,11 @@ type RootInfo = {
 type PendingAsk = {
   readonly sessionID: string
   readonly resources: string[]
+}
+
+type EventLocation = {
+  readonly directory: string
+  readonly workspaceID?: string
 }
 
 // `ctx.vcs.get()` can return a stale or empty branch, so read it from git
@@ -201,6 +207,7 @@ export default Plugin.define({
         debugLog(saved.debug, "settings reset")
         return { settings: saved }
       },
+      version: async () => ({ version: PLUGIN_VERSION }),
     })
 
     notify = (next) => registration.events.emit("updated", { settings: next })
@@ -306,6 +313,19 @@ export default Plugin.define({
     const pendingAsks = new Map<string, PendingAsk>()
     const controller = new AbortController()
 
+    function isCurrentLocation(location: EventLocation): boolean {
+      return location.directory === ctx.location.directory &&
+        (location.workspaceID ?? undefined) === (ctx.location.workspaceID ?? undefined)
+    }
+
+    // The server loads the plugin at every open location. Event delivery can
+    // reach more than one instance, but only the instance that owns the event's
+    // location may mutate the shared settings and approval mirror.
+    function isLocalEvent(event: { readonly location?: EventLocation }): boolean {
+      if (event.location === undefined) return true
+      return isCurrentLocation(event.location)
+    }
+
     async function recordApproval(ask: PendingAsk): Promise<void> {
       const current = await currentSettings()
       if (!current.enabled || current.alwaysScope === "none") return
@@ -313,6 +333,9 @@ export default Plugin.define({
       if (ops.length === 0) return
       const info = await sessionInfo(ask.sessionID)
       if (info === undefined) return
+      // Fallback for hosts that omit event.location: only the location that
+      // owns the session may write its approval mirror entry.
+      if (info.directory !== ctx.location.directory) return
       let scope: ApprovalScope = "project"
       let ownerID = info.projectID
       let directory = info.directory
@@ -332,7 +355,8 @@ export default Plugin.define({
         ...(scope === "session" && sessionTitle !== undefined ? { sessionTitle } : {}),
         ...(scope === "session" && originSessionID !== undefined ? { originSessionID } : {}),
       }, ops)
-      if (result.changed) await notifyApprovals?.()
+      if (!result.changed) return
+      await notifyApprovals?.()
       debugLog(current.debug, "approval recorded", {
         scope,
         ownerID,
@@ -349,6 +373,7 @@ export default Plugin.define({
             signal: controller.signal,
           })) {
             try {
+              if (!isLocalEvent(event)) continue
               if (event.type === "permission.asked") {
                 if (event.data.action !== "shell") continue
                 if (typeof event.data.message !== "string" || !event.data.message.startsWith(BRANCH_GUARD_MARKER)) {

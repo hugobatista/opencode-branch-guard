@@ -10,7 +10,7 @@ import {
   resolvePolicy,
   type Config,
   type ResolvedPolicy,
-} from "../src/core"
+} from "../gui/lib/core"
 
 describe("gitOp", () => {
   test("returns the mutation for a plain command", () => {

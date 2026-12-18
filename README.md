@@ -11,8 +11,9 @@ stay clean. Allow an operation, ask for approval, or deny it. Keep read-only
 commands untouched. Settings are stored by the plugin's server and shared by the
 TUI and OpenCode Desktop.
 
-> **Requires OpenCode V2.** This plugin is built against `@opencode/plugin` V2
-> only; V1 plugin implementations do not run in V2.
+> **Requires OpenCode 2.6+.** This plugin is built against `@opencode/plugin`
+> 2.6 and uses the zero-build Psychoscript Desktop GUI (`gui/plugin.toml`). The
+> legacy Solid/CJS GUI is frozen in `0.3.0` for OpenCode `<2.6`.
 
 ## Motivation
 
@@ -62,10 +63,45 @@ branch, asked on `main`, and `push` is denied on `main`.
 
 ## Requirements
 
-- **OpenCode V2.**
-- **OpenCode Desktop 2.4+** for the Desktop settings page. The TUI works in any
-  OpenCode V2 client.
+- **OpenCode `>=2.6.0`.** The Desktop GUI uses the 2.6 Psychoscript plugin API
+  (`gui/plugin.toml` + zero-build `gui/init.tsx`); the legacy Electron/Solid GUI
+  from 2.5 and earlier is not supported by this line.
+- **OpenCode Desktop 2.6+** for the Desktop settings page. The Desktop GUI is
+  zero-build source in `gui/`; it is loaded from the local sidecar only. The
+  server and TUI parts still work against remote servers, where no Desktop GUI
+  is loaded locally.
 - [Bun](https://bun.sh) for development.
+
+### Compatibility
+
+| Release | OpenCode | Desktop GUI | Install |
+|---|---|---|---|
+| `0.4.x` (migrated line) | `>=2.6.0` | Psychoscript `gui/plugin.toml` + `gui/init.tsx`, Desktop 2.6+ | `opencode plugin add opencode-branch-guard` |
+| `0.3.0` (legacy, frozen) | `<2.6` | Legacy Solid/CJS bundle, Desktop 2.4/2.5 | `opencode plugin add opencode-branch-guard@0.3.0` |
+
+One `./gui-experimental` target cannot serve both the legacy CJS bundle and the
+2.6 `plugin.toml` manifest. The 0.3.0 line is frozen for older hosts; the 0.4.0
+line requires OpenCode `>=2.6.0` and has no dual-GUI bridge or conditional
+exports.
+
+## Permissions and trust
+
+`gui/plugin.toml` requests only the capability the plugin uses:
+
+- `server-write` — allows the Desktop GUI to call the plugin server RPCs with
+  `Server.RpcAsync`: `branch-guard.settings` (`get`/`set`/`reset`/`version`),
+  `branch-guard.debug` (`info`/`clear`) and `branch-guard.approvals`
+  (`stats`/`owners`/`entries`/`search`/`remove`/`removeOwner`/`removeProject`/
+  `purge`). These RPCs share the settings object with the TUI, manage the
+  approval mirror and read/clear the server debug log. The GUI also reads
+  project names with a GET request to `/api/project`. No filesystem, process,
+  network, terminal, secrets, `clipboard-read` or other capability is
+  requested.
+
+On first load, Desktop shows a trust prompt with the provenance of the `gui/`
+manifest folder and the requested capability. Approval is tied to the SHA-256
+hash of the files in `gui/`: changing any GUI file asks for approval again.
+Disable or remove the plugin in **Settings → Extensions → Plugins**.
 
 ## Install
 
@@ -88,6 +124,10 @@ live on the server and are shared by every TUI and Desktop window; the
 `opencode.json(c)` file only registers the package. On the first start after an
 upgrade, the old `options` are imported once.
 
+The Desktop page is loaded from the local sidecar only; a plugin installed only
+on a remote server still provides its server and TUI parts but has no Desktop
+GUI on that remote session.
+
 <details>
 <summary>Install from source (local dev)</summary>
 
@@ -108,9 +148,23 @@ Register the package root in `opencode.jsonc` (the host resolves `./tui` and
 }
 ```
 
-Restart OpenCode.
+Restart OpenCode. If the background service was already running before the
+package `exports` or GUI target changed, restart it with `opencode service
+restart` (or stop/start the service or app), not only the Desktop window.
 
 </details>
+
+### Updating
+
+OpenCode's background service caches package entrypoints from `package.json` at
+startup. After installing an update that changes `exports` or the GUI target —
+especially the 0.3.0 legacy CJS bundle → 0.4.0 `plugin.toml` — restart the
+service (`opencode service restart`, or stop/start the service or app) and
+reopen Desktop. Restarting only the Desktop window keeps the cached target.
+Stale logs mention `Unsupported ./gui-experimental target` or `ignoring invalid
+./gui-experimental export` and point at the old `dist/gui-experimental.cjs`.
+Changes to files under `gui/` alone replace the already-resolved folder and ask
+for trust approval again.
 
 ## Settings
 
@@ -118,7 +172,9 @@ The Desktop page is **Settings → Branch Guard**. The TUI command is
 `/branch-guard` (or **Branch Guard settings** in the palette). Both editors
 change the same server-side object; Desktop keeps unsaved edits until **Save
 changes**. When the plugin is disabled, only **General → Enabled** and **About**
-remain.
+remain. The About section shows the installed plugin version read through the
+server's `version` RPC; the TUI shows the same version from its local package
+binding.
 
 ### Policy shape
 
@@ -147,7 +203,7 @@ rule can override.
 | Always scope | this project | What "Allow always" means: ignore, project, or session with subagents. |
 | Debug logging | `false` | Write `[branch-guard]` lines to the server log. |
 
-Rules are edited as cards in Desktop and as list entries in the TUI. The Desktop
+Rules are edited as rows in Desktop and as list entries in the TUI. The Desktop
 rule editor shows the inherited effect and has **Inherit all** and **Deny all**.
 
 Stored shape (reference, not `opencode.json(c)`):
@@ -218,6 +274,17 @@ The log lives at `$XDG_STATE_HOME/opencode/branch-guard/debug.log` on Linux
 1 MiB and rotated. Desktop can copy, reveal or clear it; the TUI can clear it.
 Errors are written even when debug is off. The log never includes command
 output, prompts, tokens or credentials.
+
+### Breaking change in 0.4.0
+
+The Desktop GUI moved from the legacy Solid/Vite CommonJS bundle to the
+OpenCode 2.6 zero-build Psychoscript folder (`gui/plugin.toml` +
+`gui/init.tsx`). This release requires OpenCode `>=2.6.0` and Desktop 2.6+ for
+the Desktop page. The legacy 2.5 GUI is frozen in `0.3.0`; see the compatibility
+table above. Shared settings storage and the approvals migration are unchanged.
+If you upgrade an existing installation, restart the OpenCode background
+service after installing (`opencode service restart` or stop/start the
+service/app), not only the Desktop window.
 
 ### Breaking change in 0.3.0
 
@@ -297,16 +364,42 @@ uninstalling if you want to remove them.
 
 ```sh
 bun install
-bun run typecheck
+bun run typecheck   # server/TUI + gui/tsconfig.json
 bun test
-bun run build
+bun run build       # dist/index.js, dist/rpc.js, dist/tui.js and declarations
 bun run check:package
 bun run check:tarball
 ```
 
-`src/core.ts` holds the pure policy logic, `src/index.ts` the server plugin,
-`src/tui*` and `src/gui*` the clients, and `src/approvals*` the approval mirror.
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full pre-release checklist.
+The Desktop GUI is a zero-build Psychoscript folder: Desktop loads
+`gui/plugin.toml` and `gui/init.tsx` directly, with no Vite bundle and no
+`dist/gui-experimental.cjs`. Current 2.6.x runtime supports `.ts`/`.tsx`; the
+GUI docs/schema may still mention CommonJS `.js` (`.js`/`.jsx` are
+CommonJS-only and a JS entry only loads `.js`/`.jsx` siblings). For local GUI
+iteration use `opencode-desktop --plugin-dir "$PWD/gui"` (optionally
+`--plugin-hot`) and approve the trust prompt once.
+
+```text
+gui/plugin.toml      Psychoscript manifest (contract, capabilities, entry)
+gui/init.tsx         Desktop settings page, command and dialogs
+gui/lib/             pure shared kernel, imported by GUI, server and TUI
+server/              server plugin, RPC bindings/storage and debug log
+tui/                 TUI plugin, settings dialog and TUI clients
+test/                unit and plugin tests
+```
+
+`gui/lib/` is the single source for `core.ts`, `settings.ts`, `approvals.ts`,
+`approval-format.ts`, `format.ts`, `wire.ts`, `errors.ts` and the pure RPC
+contracts in `contracts.ts`. It lives inside the manifest folder because Psychoscript can
+only import files inside the folder containing `plugin.toml`; the server and
+TUI import the same files with relative paths (`../gui/lib/...`). That folder
+must stay free of host, Node, Bun, DOM and npm imports; `check:package` enforces
+the purity rule. Pure contract data lives in `gui/lib/contracts.ts`, while
+host-bound `Rpc.define(...)` bindings are created separately in
+`server/rpc.ts`/`server/debug-rpc.ts` and `tui/rpc.ts`.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/desktop.md](docs/desktop.md)
+for the full pre-release checklist and Desktop/trust details.
 
 ## License
 
