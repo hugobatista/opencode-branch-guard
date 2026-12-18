@@ -26,7 +26,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
+  lint-matrix:
     name: lint (${{ matrix.host }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -87,7 +87,7 @@ jobs:
           # renovate: datasource=github-releases depName=rhysd/actionlint
           actionlint-version: 1.7.12
 
-  test:
+  test-matrix:
     name: test (${{ matrix.host }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -154,3 +154,19 @@ jobs:
 
       - name: Check the package tarball
         run: bun run check:tarball
+
+  lint:
+    name: lint
+    needs: lint-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "All lint matrix jobs passed"
+
+  test:
+    name: test
+    needs: test-matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "All test matrix jobs passed"
