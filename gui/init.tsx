@@ -52,7 +52,7 @@ function cloneRule(rule: Rule): Rule {
   }
 }
 
-export default plugin.defineWindow((ctx) => {
+module.exports = plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server")
   const Sessions = ctx.GetService("Sessions")
   const Servers = ctx.GetService("Servers")
@@ -956,6 +956,9 @@ export default plugin.defineWindow((ctx) => {
       previewBranch,
       previewDirectory,
       previewCommand,
+      previewBranchEditor.Version(),
+      previewDirectoryEditor.Version(),
+      previewCommandEditor.Version(),
     ].join("|")
   }
 
@@ -964,7 +967,12 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function policyVersion(): string {
-    return [changed.Version(), JSON.stringify(policyDraft), policySearch].join("|")
+    return [
+      changed.Version(),
+      JSON.stringify(policyDraft),
+      policySearch,
+      policySearchEditor.Version(),
+    ].join("|")
   }
 
   function ruleVersion(): string {
@@ -980,6 +988,10 @@ export default plugin.defineWindow((ctx) => {
       rulePreviewBranch,
       rulePreviewTouched,
       currentDirectory ?? "",
+      rulePathEditor.Version(),
+      ruleNewMatchEditor.Version(),
+      rulePreviewEditor.Version(),
+      ruleSearchEditor.Version(),
     ].join("|")
   }
 
@@ -1005,6 +1017,7 @@ export default plugin.defineWindow((ctx) => {
       approvalsDialogError ?? "",
       approvalsBusy,
       settings.alwaysScope,
+      approvalsSearchEditor.Version(),
     ].join("|")
   }
 

@@ -98,6 +98,16 @@ const entryExt = extname(entry).toLowerCase()
 if (!new Set([".js", ".jsx", ".ts", ".tsx"]).has(entryExt)) {
   fail(`unsupported GUI entry extension: ${entry} (expected .js, .jsx, .ts or .tsx)`)
 }
+const entryText = readFileSync(entryAbs, "utf8")
+if (!/\bmodule\.exports\s*=/.test(entryText)) {
+  fail("GUI entry must assign plugin.defineWindow(...) to module.exports; the host reads __half directly on module.exports")
+}
+if (
+  (entryExt === ".ts" || entryExt === ".tsx") &&
+  /^\s*export\s+(?:default|const|let|var|function|class|async|\{|\*)/m.test(entryText)
+) {
+  fail("GUI entry must not use top-level ESM export; export default lowers to exports.default and the host cannot find __half")
+}
 
 const capMatch = /^capabilities\s*=\s*\[([\s\S]*?)\]/m.exec(toml)
 const capBody = capMatch?.[1] ?? ""
