@@ -6,7 +6,7 @@ import {
   fromLegacyOptions,
   sanitizeSettings,
   type PluginSettings,
-} from "./settings"
+} from "../gui/lib/settings"
 
 // The plugin runs once per location and the storage key has no location
 // component, so storage is the only shared source of truth. Never cache the

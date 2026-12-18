@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { formatBytes } from "../src/debug-client"
-import { debugPath } from "../src/debug"
+import { formatBytes } from "../gui/lib/format"
+import { debugPath } from "../server/debug"
 
 test("the debug path follows the per-OS state directory", () => {
   expect(debugPath({ XDG_STATE_HOME: "/state" }, "linux")).toBe(join("/state", "opencode", "branch-guard", "debug.log"))

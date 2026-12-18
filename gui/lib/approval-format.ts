@@ -5,17 +5,25 @@ export type OwnerLike = Pick<
   "scope" | "projectID" | "directory" | "sessionID" | "sessionTitle"
 >
 
-const DATE = new Intl.DateTimeFormat(undefined, {
-  day: "2-digit",
-  month: "short",
-  year: "numeric",
-  hour: "2-digit",
-  minute: "2-digit",
-})
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-/** A stable, human date for a timestamp in milliseconds. */
+function two(value: number): string {
+  return value < 10 ? `0${value}` : String(value)
+}
+
+/**
+ * A stable, human date for a timestamp in milliseconds.
+ *
+ * Psychoscript has no global Intl, so this formats from the standard Date
+ * getters instead of relying on locale APIs. The TUI and Desktop then show the
+ * same timestamp format.
+ */
 export function formatWhen(value: number | undefined): string {
-  return value === undefined ? "never" : DATE.format(new Date(value))
+  if (value === undefined) return "never"
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return "unknown"
+  const month = MONTHS[date.getMonth()] ?? "Jan"
+  return `${two(date.getDate())} ${month} ${date.getFullYear()}, ${two(date.getHours())}:${two(date.getMinutes())}`
 }
 
 /** The last path component, for projects without a configured name. */

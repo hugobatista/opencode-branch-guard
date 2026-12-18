@@ -25,7 +25,7 @@ import {
   type ApprovalScope,
   type ApprovalStats,
   type AlwaysScope,
-} from "./approvals"
+} from "../gui/lib/approvals"
 
 type Storage = Pick<Plugin.Context["storage"], "get" | "set" | "remove" | "scan">
 

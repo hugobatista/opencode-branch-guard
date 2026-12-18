@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { OPS } from "../src/core"
+import { OPS } from "../gui/lib/core"
 import {
   DEFAULT_SETTINGS,
   MIGRATION_MARKER,
@@ -16,7 +16,7 @@ import {
   toConfig,
   type PluginSettings,
   type Rule,
-} from "../src/settings"
+} from "../gui/lib/settings"
 
 function fullOverrides(policy: { allow?: string[]; ask?: string[]; deny?: string[] }): Record<string, string> {
   const overrides: Record<string, string> = {}

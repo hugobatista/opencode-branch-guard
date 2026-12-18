@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import plugin, { BRANCH_GUARD_MARKER } from "../src/index"
+import plugin, { BRANCH_GUARD_MARKER } from "../server/index"
+import pkg from "../package.json"
 import {
   OPS,
   type BranchPolicy,
@@ -11,9 +12,9 @@ import {
   type Config,
   type Effect,
   type GitOp,
-} from "../src/core"
-import { MIGRATION_KEY, MIGRATION_MARKER, SETTINGS_KEY, sanitizeSettings, type PluginSettings } from "../src/settings"
-import { ownerKey } from "../src/approvals"
+} from "../gui/lib/core"
+import { MIGRATION_KEY, MIGRATION_MARKER, SETTINGS_KEY, sanitizeSettings, type PluginSettings } from "../gui/lib/settings"
+import { ownerKey } from "../gui/lib/approvals"
 
 type Evaluation = {
   action: string
@@ -27,6 +28,7 @@ type SettingsHandlers = {
   get: () => Promise<{ settings: PluginSettings }>
   set: (input: { settings: PluginSettings }) => Promise<{ settings: PluginSettings }>
   reset: () => Promise<{ settings: PluginSettings }>
+  version: () => Promise<{ version: string }>
 }
 
 type ApprovalsHandlers = {
@@ -51,6 +53,7 @@ type SessionRecord = {
 type TestEvent = {
   type: string
   data: Record<string, unknown>
+  location?: { directory: string; workspaceID?: string }
 }
 
 const SESSION = "ses_test"
@@ -64,10 +67,28 @@ function makeRepo(branch: string): string {
 
 const MAIN_REPO = makeRepo("main")
 const FEATURE_REPO = makeRepo("feature/x")
+const TEST_STATE_HOME = mkdtempSync(join(tmpdir(), "branch-guard-state-"))
+const PREVIOUS_STATE_ENV = {
+  XDG_STATE_HOME: process.env.XDG_STATE_HOME,
+  HOME: process.env.HOME,
+  USERPROFILE: process.env.USERPROFILE,
+  LOCALAPPDATA: process.env.LOCALAPPDATA,
+}
+// These tests intentionally trigger debug-log warning paths; keep them out
+// of the developer's real plugin log.
+process.env.XDG_STATE_HOME = TEST_STATE_HOME
+process.env.HOME = TEST_STATE_HOME
+process.env.USERPROFILE = TEST_STATE_HOME
+process.env.LOCALAPPDATA = TEST_STATE_HOME
 
 afterAll(() => {
   rmSync(MAIN_REPO, { recursive: true, force: true })
   rmSync(FEATURE_REPO, { recursive: true, force: true })
+  rmSync(TEST_STATE_HOME, { recursive: true, force: true })
+  for (const [key, value] of Object.entries(PREVIOUS_STATE_ENV)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
 })
 
 const policyOf = (value: BranchPolicy | undefined) => ({
@@ -263,6 +284,7 @@ async function createHarness(
     get: () => settingsHandlers().get(),
     set: (settings: PluginSettings) => settingsHandlers().set({ settings }),
     reset: () => settingsHandlers().reset(),
+    version: () => settingsHandlers().version(),
     approvals: () => approvalsHandlers(),
     stored: () => stored.get(SETTINGS_KEY),
     storage: stored,
@@ -516,6 +538,11 @@ describe("branch-guard plugin", () => {
     expect(harness.events).toContainEqual({ name: "updated", data: { settings: next } })
   })
 
+  test("version returns the installed package version", async () => {
+    const harness = await createHarness(sanitizeSettings(undefined), FEATURE_REPO)
+    expect(await harness.version()).toEqual({ version: pkg.version })
+  })
+
   test("reset removes the stored key and restores fail-closed", async () => {
     const harness = await createHarness(settingsOf(base), FEATURE_REPO)
     const reset = await harness.reset()
@@ -637,6 +664,72 @@ describe("branch-guard plugin", () => {
       data: { sessionID, requestID: input.id, reply: "always" },
     })
   }
+
+  test("permission events are handled only by the instance for their location", async () => {
+    const settings = { ...settingsOf(askConfig()), alwaysScope: "project" as const }
+    const owner = await createHarness(settings, MAIN_REPO)
+    const other = await createHarness(settings, FEATURE_REPO)
+    const location = { directory: MAIN_REPO }
+    const message = `${BRANCH_GUARD_MARKER}git commit requires approval by config (Allow always applies to this project.)`
+    const asked = {
+      type: "permission.asked",
+      location,
+      data: {
+        id: "per_scoped",
+        sessionID: SESSION,
+        action: "shell",
+        resources: ["git commit -m x"],
+        save: ["git commit *"],
+        message,
+      },
+    }
+    const replied = {
+      type: "permission.replied",
+      location,
+      data: { sessionID: SESSION, requestID: "per_scoped", reply: "always" },
+    }
+    await owner.emit(asked)
+    await other.emit(asked)
+    await owner.emit(replied)
+    await other.emit(replied)
+
+    expect(owner.storage.has(ownerKey("project", PROJECT))).toBe(true)
+    expect(other.storage.has(ownerKey("project", PROJECT))).toBe(false)
+    const notify = (harness: Awaited<ReturnType<typeof createHarness>>) =>
+      harness.events.filter((event) => event.name === "updated").length
+    expect(notify(owner)).toBe(1)
+    expect(notify(other)).toBe(0)
+  })
+
+  test("a permission event without location is ignored by a non-owning instance", async () => {
+    const settings = { ...settingsOf(askConfig()), alwaysScope: "project" as const }
+    const harness = await createHarness(settings, FEATURE_REPO)
+    harness.addSession({
+      id: SESSION,
+      projectID: PROJECT,
+      title: "Test session",
+      location: { directory: MAIN_REPO },
+    })
+    const message = `${BRANCH_GUARD_MARKER}git commit requires approval by config (Allow always applies to this project.)`
+    await harness.emit({
+      type: "permission.asked",
+      data: {
+        id: "per_fallback_location",
+        sessionID: SESSION,
+        action: "shell",
+        resources: ["git commit -m x"],
+        save: ["git commit *"],
+        message,
+      },
+    })
+    await harness.emit({
+      type: "permission.replied",
+      data: { sessionID: SESSION, requestID: "per_fallback_location", reply: "always" },
+    })
+
+    expect(harness.storage.has(ownerKey("project", PROJECT))).toBe(false)
+    expect(harness.events.filter((event) => event.name === "updated")).toHaveLength(0)
+  })
 
   test("a project always approval stops the plugin from asking again", async () => {
     const harness = await createHarness({ ...settingsOf(askConfig()), alwaysScope: "project" }, MAIN_REPO)

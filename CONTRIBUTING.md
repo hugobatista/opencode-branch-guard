@@ -24,8 +24,9 @@ PRs that are too large to review efficiently will be asked to be split.
 
 CI does not pin Bun. It reads the Bun version embedded in the latest stable
 OpenCode release and uses it for install, build and tests. The lint and test
-jobs also install the matching `@opencode/plugin`/`@opencode/theme` versions on
-top of the locked baseline. Run `bun run check:host` to compare your local Bun
+jobs run against both the minimum supported OpenCode 2.6.0 SDK and the latest
+stable SDK (the matching `@opencode` SDK packages are overlaid with `--no-save`
+on top of the locked baseline). Run `bun run check:host` to compare your local Bun
 with the host.
 
 ## Getting Started
@@ -47,8 +48,8 @@ with the host.
    ```
 5. **Make your changes** and validate before pushing:
    ```bash
-   bun run typecheck
-   bun run build       # the desktop bundle and package checks need dist/
+   bun run typecheck   # server/TUI + gui/tsconfig.json
+   bun run build       # dist/index.js, dist/rpc.js, dist/tui.js and declarations
    bun test
    bun run check:package
    ```
@@ -66,8 +67,12 @@ bun run check:tarball
 npm pack --dry-run
 ```
 
-Inspect the pack list (`dist/`, `README.md`, `LICENSE` only). Scan for secrets
-before `npm publish`.
+Inspect the pack list (`dist/`, `gui/`, `docs/desktop.md`, `README.md`, `LICENSE`). The Desktop GUI
+is zero-build source under `gui/` (`plugin.toml`, `init.tsx`, `lib/`); there is
+no Vite config, no `dist/gui-experimental.cjs` and no legacy Solid/CJS GUI
+bundle. Pure shared code lives in `gui/lib/` and must stay free of host,
+Node/Bun and DOM imports; host-bound `Rpc.define` bindings live in `server/` and
+`tui/`. Scan for secrets before `npm publish`.
 
 ## Response Time Expectations
 

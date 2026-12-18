@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo="${OPENCODE_REPO:-sst/opencode}"
+repo="${OPENCODE_REPO:-anomalyco/opencode}"
 
 # The repo also publishes companion packages (`process-daemon-v…`,
 # `cli-rs-v…`), which can become the newest release. Scan stable releases and

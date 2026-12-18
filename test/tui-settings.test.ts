@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/tui/context"
-import { allOverrides, sanitizeSettings, type PluginSettings } from "../src/settings"
-import { openBranchGuardSettings, type SettingsDialogState } from "../src/tui-settings"
-import { PLUGIN_VERSION } from "../src/version"
-import type { DebugInfo } from "../src/debug-client"
-import type { ApprovalEntryView, ApprovalOwnerSummary, ApprovalStats } from "../src/approvals"
-import type { ApprovalsClient } from "../src/approvals-client"
+import { allOverrides, sanitizeSettings, type PluginSettings } from "../gui/lib/settings"
+import { openBranchGuardSettings, type SettingsDialogState } from "../tui/tui-settings"
+import { PLUGIN_VERSION } from "../tui/version"
+import type { DebugInfo } from "../tui/debug-client"
+import type { ApprovalEntryView, ApprovalOwnerSummary, ApprovalStats } from "../gui/lib/approvals"
+import type { ApprovalsClient } from "../tui/approvals-client"
 
 type Responses = {
   selects: Array<string | number | undefined>

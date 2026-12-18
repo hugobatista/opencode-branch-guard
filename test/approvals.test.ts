@@ -15,8 +15,8 @@ import {
   summarizeOwner,
   type ApprovalEntry,
   type ApprovalOwner,
-} from "../src/approvals"
-import { createApprovalStore } from "../src/approvals-store"
+} from "../gui/lib/approvals"
+import { createApprovalStore } from "../server/approvals-store"
 
 const entry = (id: string, op: ApprovalEntry["op"], createdAt = 1000): ApprovalEntry => ({
   id,
