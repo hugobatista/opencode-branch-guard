@@ -234,6 +234,9 @@ for (const rel of guiFiles) {
     usesRpc = true
   }
   if (/\bI18n\.T\s*\(/.test(text)) usesI18n = true
+  if (/\bserver\s*:\s*["']\*["']|\ballServers\s*:\s*true\b/.test(text)) {
+    fail(`GUI must not subscribe to or request every server (server: "*" / allServers); omit the filter (a server-delivered plugin is pinned to its origin) and filter event.serverId: ${rel}`)
+  }
   if (/\bStore\.global\s*\(/.test(text)) fail(`Store.global is not Psychoscript; use Store.Value: ${rel}`)
   for (const match of text.matchAll(/\bStore\.(?:Value|SessionValue)\s*\(\s*["']([^"']+)["']/g)) {
     if (match[1] !== undefined) storeUses.add(match[1])
