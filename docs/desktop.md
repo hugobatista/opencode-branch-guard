@@ -53,12 +53,27 @@ or replacing any GUI file asks for trust again. Disable or remove the plugin in
   same pure modules with relative paths; host-bound `Rpc.define(...)` bindings
   stay in `server/` and `tui/`.
 
-## Local sidecar and remote servers
+## Local sidecar, remote servers and the Web
 
-The Desktop GUI loads from the local sidecar only. A plugin installed only on a
-remote server still provides its server and TUI parts on that server, but the
-local Desktop app does not load its GUI for the remote session. Desktop trust
-approval also applies only to the local manifest folder.
+OpenCode 2.6.7+ loads GUI plugins from the active server: Desktop reads
+local-path plugins from its local sidecar and server-delivered plugins from the
+active remote `opencode serve` server; OpenCode Web loads the page server's
+plugin. On 2.6.0 to 2.6.6 only the local sidecar loads GUI plugins. Trust
+approval is tied to the manifest folder's files and is requested separately on
+each server.
+
+Server-delivered plugins are confined to their originating server: trust,
+settings, secrets, RPC/HTTP requests, sessions/servers/tabs and events stay on
+that server. The GUI subscribes to events without a `{ server: "*" }` filter
+(the 2.6.7 host rejects wildcard subscriptions for server-delivered plugins)
+and filters `event.serverId` instead. A plugin from the hub/page server stays
+mounted while another server's session is active, but it is still confined to
+the hub (`Sessions.Routed()` and `Servers.Current()` are `null`) and cannot
+read or observe the other server. Install the plugin on each server for its
+sessions; cross-server live data is not supported in 2.6.7
+(`anomalyco/opencode#74029`). Local-path plugins configured in Desktop's local
+`opencode.json(c)` are not server-scoped and keep access across the window's
+servers.
 
 ## Upgrading from the legacy GUI
 

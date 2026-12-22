@@ -66,10 +66,12 @@ branch, asked on `main`, and `push` is denied on `main`.
 - **OpenCode `>=2.6.0`.** The Desktop GUI uses the 2.6 Psychoscript plugin API
   (`gui/plugin.toml` + zero-build `gui/init.tsx`); the legacy Electron/Solid GUI
   from 2.5 and earlier is not supported by this line.
-- **OpenCode Desktop 2.6+** for the Desktop settings page. The Desktop GUI is
-  zero-build source in `gui/`; it is loaded from the local sidecar only. The
-  server and TUI parts still work against remote servers, where no Desktop GUI
-  is loaded locally.
+- **OpenCode Desktop 2.6+** for the Desktop settings page, or **OpenCode
+  2.6.7+** for the GUI on OpenCode Web and remote servers. The GUI is
+  zero-build source in `gui/`; Desktop loads local-path plugins from its local
+  sidecar and server-delivered plugins from the active server, and Web loads
+  the page server's copy. On 2.6.0 to 2.6.6 only the local sidecar loads GUI
+  plugins; the server and TUI parts still work against remote servers.
 - [Bun](https://bun.sh) for development.
 
 ### Compatibility
@@ -124,9 +126,15 @@ live on the server and are shared by every TUI and Desktop window; the
 `opencode.json(c)` file only registers the package. On the first start after an
 upgrade, the old `options` are imported once.
 
-The Desktop page is loaded from the local sidecar only; a plugin installed only
-on a remote server still provides its server and TUI parts but has no Desktop
-GUI on that remote session.
+On OpenCode 2.6.7+, a server-delivered GUI plugin is isolated per originating
+server: trust, settings, secrets, RPC/HTTP calls, sessions/servers/tabs and
+events all stay on that server. A plugin from the hub server that serves the
+Web page stays loaded while another server's session is active, but it cannot
+read or observe that server (`Sessions.Routed()` and `Servers.Current()` are
+`null`); install the plugin on each server where you want the page. Local-path
+plugins configured in Desktop's local `opencode.json(c)` are not server-scoped
+and keep access across the window's servers. Cross-server live data is not
+supported in OpenCode 2.6.7 (see `anomalyco/opencode#74029`).
 
 <details>
 <summary>Install from source (local dev)</summary>
