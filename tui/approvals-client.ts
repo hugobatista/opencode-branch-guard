@@ -10,6 +10,7 @@ import type {
   ApprovalStats,
 } from "../gui/lib/approvals"
 import { BranchGuardApprovalsRpc } from "./rpc"
+import type { RpcLocation } from "./settings-client"
 
 export type ApprovalOwnersPage = {
   readonly owners: ApprovalOwnerSummary[]
@@ -43,7 +44,10 @@ export type ApprovalsClient = {
   subscribe(handler: () => void): () => void
 }
 
-export function createApprovalsClient(client: () => OpenCodeClient): ApprovalsClient {
+export function createApprovalsClient(
+  client: () => OpenCodeClient,
+  location?: () => RpcLocation | undefined,
+): ApprovalsClient {
   function rpc() {
     const current = client()
     if (typeof current.rpc !== "function") return undefined
@@ -56,25 +60,30 @@ export function createApprovalsClient(client: () => OpenCodeClient): ApprovalsCl
     return value
   }
 
+  function callOptions() {
+    const directory = location?.()?.directory
+    return directory === undefined ? {} : { location: { directory } }
+  }
+
   return {
-    stats: async () => (await required().stats({})) as ApprovalStats,
-    owners: async (input) => (await required().owners(input)) as ApprovalOwnersPage,
-    entries: async (input) => (await required().entries(input)) as ApprovalEntriesPage,
-    search: async (input) => (await required().search(input)) as ApprovalSearchPage,
+    stats: async () => (await required().stats({}, callOptions())) as ApprovalStats,
+    owners: async (input) => (await required().owners(input, callOptions())) as ApprovalOwnersPage,
+    entries: async (input) => (await required().entries(input, callOptions())) as ApprovalEntriesPage,
+    search: async (input) => (await required().search(input, callOptions())) as ApprovalSearchPage,
     remove: async (input) => {
-      const result = (await required().remove(input)) as { removed: boolean }
+      const result = (await required().remove(input, callOptions())) as { removed: boolean }
       return result.removed
     },
     removeOwner: async (input) => {
-      const result = (await required().removeOwner(input)) as { removed: boolean }
+      const result = (await required().removeOwner(input, callOptions())) as { removed: boolean }
       return result.removed
     },
     removeProject: async (projectID) => {
-      const result = (await required().removeProject({ projectID })) as { removed: number }
+      const result = (await required().removeProject({ projectID }, callOptions())) as { removed: number }
       return result.removed
     },
     purge: async () => {
-      const result = (await required().purge({ confirm: true })) as { removed: number }
+      const result = (await required().purge({ confirm: true }, callOptions())) as { removed: number }
       return result.removed
     },
     subscribe: (handler) => {

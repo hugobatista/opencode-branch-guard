@@ -17,6 +17,7 @@ export default Plugin.define({
 
     const sync = createSettingsSync({
       client: () => ctx.client,
+      location: () => ctx.location,
       set: (next) => {
         settings = next
       },
@@ -29,13 +30,13 @@ export default Plugin.define({
     })
     sync.connect()
 
-    const debug = createDebugClient(() => ctx.client)
+    const debug = createDebugClient(() => ctx.client, () => ctx.location)
     let debugInfo: DebugInfo | undefined
     void debug.info().then((info) => {
       debugInfo = info
     })
 
-    const approvals = createApprovalsClient(() => ctx.client)
+    const approvals = createApprovalsClient(() => ctx.client, () => ctx.location)
     let approvalsStats: ApprovalStats | undefined
     async function refreshApprovals(): Promise<void> {
       try {

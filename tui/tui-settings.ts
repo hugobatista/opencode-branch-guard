@@ -5,6 +5,7 @@ import { activeLabel, alwaysScopeDescription, basename, entryDescription, format
 import type { ApprovalEntryView, ApprovalOwnerSummary, ApprovalStats } from "../gui/lib/approvals"
 import type { ApprovalsClient } from "./approvals-client"
 import { formatBytes, type DebugInfo } from "./debug-client"
+import { errorText } from "../gui/lib/errors"
 import { PLUGIN_VERSION } from "./version"
 
 /** The state the settings dialog reads and writes. */
@@ -470,7 +471,7 @@ function approvalsSummary(stats: ApprovalStats | undefined, scope: AlwaysScope):
 }
 
 function approvalMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause)
+  return errorText(cause)
 }
 
 async function editAlwaysScope(ctx: Context, state: SettingsDialogState): Promise<void> {

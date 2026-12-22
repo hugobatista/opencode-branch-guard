@@ -1,6 +1,9 @@
 import type { OpenCodeClient } from "@opencode/client"
 import { BranchGuardSettingsRpc } from "./rpc"
 import { sanitizeSettings, settingsFromEnvelope, type PluginSettings } from "../gui/lib/settings"
+import { errorText } from "../gui/lib/errors"
+
+export type RpcLocation = { readonly directory?: string }
 
 /**
  * RPC plumbing shared by the TUI and the Desktop settings page: connect to the
@@ -17,6 +20,8 @@ export type SettingsSync = {
 export type SettingsSyncOptions = {
   /** Read the client where it is used: it changes after a server restart. */
   readonly client: () => OpenCodeClient
+  /** Read the active location: TUI RPCs are location-scoped. */
+  readonly location?: () => RpcLocation | undefined
   readonly set: (next: PluginSettings) => void
   /** Load failures: fetch or event subscription. */
   readonly onLoadError?: (message: string) => void
@@ -24,8 +29,9 @@ export type SettingsSyncOptions = {
   readonly onSaveError?: (message: string) => void
 }
 
-function settingsError(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause)
+function callOptions(options: SettingsSyncOptions) {
+  const directory = options.location?.()?.directory
+  return directory === undefined ? {} : { location: { directory } }
 }
 
 export function createSettingsSync(options: SettingsSyncOptions): SettingsSync {
@@ -42,11 +48,11 @@ export function createSettingsSync(options: SettingsSyncOptions): SettingsSync {
     const client = rpc()
     if (!client) return
     try {
-      const next = settingsFromEnvelope(await client.get({}))
+      const next = settingsFromEnvelope(await client.get({}, callOptions(options)))
       if (stopped) return
       options.set(next)
     } catch (cause) {
-      if (!stopped) options.onLoadError?.(settingsError(cause))
+      if (!stopped) options.onLoadError?.(errorText(cause))
     }
   }
 
@@ -62,7 +68,7 @@ export function createSettingsSync(options: SettingsSyncOptions): SettingsSync {
           options.set(settingsFromEnvelope(event.data))
         })
       } catch (cause) {
-        options.onLoadError?.(settingsError(cause))
+        options.onLoadError?.(errorText(cause))
       }
     }
     void refresh()
@@ -74,12 +80,12 @@ export function createSettingsSync(options: SettingsSyncOptions): SettingsSync {
     const client = rpc()
     if (!client) return true
     try {
-      const saved = settingsFromEnvelope(await client.set({ settings: value }))
+      const saved = settingsFromEnvelope(await client.set({ settings: value }, callOptions(options)))
       if (!stopped) options.set(saved)
       return true
     } catch (cause) {
       if (stopped) return false
-      options.onSaveError?.(settingsError(cause))
+      options.onSaveError?.(errorText(cause))
       await refresh()
       return false
     }
@@ -92,12 +98,12 @@ export function createSettingsSync(options: SettingsSyncOptions): SettingsSync {
       return true
     }
     try {
-      const saved = settingsFromEnvelope(await client.reset({}))
+      const saved = settingsFromEnvelope(await client.reset({}, callOptions(options)))
       if (!stopped) options.set(saved)
       return true
     } catch (cause) {
       if (stopped) return false
-      options.onSaveError?.(settingsError(cause))
+      options.onSaveError?.(errorText(cause))
       await refresh()
       return false
     }
