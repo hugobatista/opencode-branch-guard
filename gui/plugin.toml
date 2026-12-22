@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "branch-guard"
 name = "Branch Guard"
-version = "0.4.1"
+version = "0.4.2"
 description = "Controls git mutations based on the current branch or repository, with settings shared by the TUI and Desktop."
 contract = "1.21"
 entry = "init.tsx"
